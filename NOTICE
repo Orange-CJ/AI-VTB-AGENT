@@ -1,0 +1,20 @@
+AI-VTB-AGENT 第三方声明
+
+本项目自有代码的 MIT 许可见根目录 LICENSE。以下声明涵盖补丁中的上游代码和单独安装的依赖。
+
+cosyvoice.cpp 补丁
+
+Copyright (c) 2026 Lourdle
+
+workers/patches/ 下的四份 cosyvoice-*.patch 含上游代码的上下文和待替换片段。
+本项目的补丁调整了采样、停止同步和流式静音过滤后的语音补足逻辑。
+https://github.com/Lourdle/cosyvoice.cpp/tree/81a67997e6234adde2c302e29954d0972a26f83a
+MIT 许可见 LICENSES/cosyvoice.cpp-MIT.txt。
+
+blivedm 依赖
+
+Copyright (c) 2018 xfgryujk
+
+workers/bili.py 使用 blivedm 接收直播间消息。该依赖按 workers/requirements.txt 单独安装。
+https://github.com/xfgryujk/blivedm/tree/3bf17fe862b8c2fc6bc04c81c3f0c5db95de93d6
+MIT 许可见 LICENSES/blivedm-MIT.txt。

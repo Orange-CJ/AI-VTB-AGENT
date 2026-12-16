@@ -1,14 +1,24 @@
 # 第三方来源与资产
 
-- `workers/bili.py` 是针对 blivedm `3bf17fe862b8c2fc6bc04c81c3f0c5db95de93d6` 的独立只读适配器，复用上游协议。上游 MIT：[固定提交](https://github.com/xfgryujk/blivedm/tree/3bf17fe862b8c2fc6bc04c81c3f0c5db95de93d6)。
-- 文本清洗、白名单和有界上下文设计参考 `third_party/dsh-bili-danmaku-lite`，MIT。未复制宿主、MCP 或发送路径。
-- `web/src/EnvelopePlayer.ts` 的时间映射和单次 attack/release 算法改写自 `live2d-pet/packages/plugin/src/client/renderer/envelope.js`，上游顶层 Apache-2.0。实际播放时间使用声卡 DAC 时间，不叠加两次输出延迟。
-- `dependencies/cosyvoice-cpp`（Lourdle/cosyvoice.cpp，MIT，固定 `81a67997e6234adde2c302e29954d0972a26f83a`）在本项目内编译 CosyVoice3 原生 worker；GGML 固定 `417a024b4fb6bc3116d41af7c067166a039bdf12`，MIT。模型为 `Fun-CosyVoice3-0.5B-2512` GGUF（Lourdle 转换），权重 Apache-2.0；官方 CosyVoice 源码 `074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc` 与 Matcha 子模块 `dd9105b34bf2be2230f4aa1e4769fb586a3c824e` 为 Apache-2.0。上游源码与模型不随仓库分发，构建/运行需按各自许可恢复。
-- Pixi 7.4.3 和 pixi-live2d-display 0.5.0-beta 为 MIT，使用 npm 原始 tarball 与 lock integrity。
-- Cubism Core 不属于本项目开源代码。`prepare-assets` 仅从用户本地 SDK 复制 Core 和随附许可，记录 SHA-256；不自动下载 SDK 或人物模型。人物模型、纹理、参考音频的权利分别归原权利人。
+本项目的原创代码采用 [MIT 许可](LICENSE)。第三方代码保留各自的许可和署名，详见 [NOTICE](NOTICE) 和 [LICENSES](LICENSES/)。
+
+## 代码来源
+
+- [CosyVoice 补丁](workers/patches/)包含 [Lourdle/cosyvoice.cpp](https://github.com/Lourdle/cosyvoice.cpp/tree/81a67997e6234adde2c302e29954d0972a26f83a) 的部分源码，保留[上游 MIT 许可](LICENSES/cosyvoice.cpp-MIT.txt)。补丁涉及停止同步、重复采样和流式静音过滤，构建时应用到本地检出的源码。
+- [Web 弹幕适配器](workers/bili.py)通过 [blivedm](https://github.com/xfgryujk/blivedm/tree/3bf17fe862b8c2fc6bc04c81c3f0c5db95de93d6) 只读接收事件。blivedm 单独安装，随附[上游 MIT 许可](LICENSES/blivedm-MIT.txt)供查阅。文本清洗、白名单和上下文长度限制参考了 `dsh-bili-danmaku-lite`（MIT）的设计。
+
+## 依赖和上游版本
+
+| 用途 | 版本与来源 | 许可 |
+| --- | --- | --- |
+| 原生语音库 | [cosyvoice.cpp `81a6799`](https://github.com/Lourdle/cosyvoice.cpp/tree/81a67997e6234adde2c302e29954d0972a26f83a) 和 [GGML `417a024`](https://github.com/ggml-org/ggml/tree/417a024b4fb6bc3116d41af7c067166a039bdf12) | MIT |
+| 公开语音权重 | [Fun-CosyVoice3-0.5B-2512](https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512) 的 [Lourdle GGUF 转换版](https://huggingface.co/Lourdle/Fun-CosyVoice3-0.5B-2512-GGUF/tree/ab01740bbbfcc059fd748163787554f7c8977e64) | [Apache-2.0](LICENSES/Apache-2.0.txt) |
+| 官方 Python 实现及子模块 | [CosyVoice `074ca6d`](https://github.com/QwenAudio/CosyVoice/tree/074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc) 和 [Matcha-TTS `dd9105b`](https://github.com/shivammehta25/Matcha-TTS/tree/dd9105b34bf2be2230f4aa1e4769fb586a3c824e) | CosyVoice 为 Apache-2.0，Matcha-TTS 为 MIT |
+| 舞台渲染 | [npm 锁文件](package-lock.json)中的 Pixi 7.4.3 与 pixi-live2d-display 0.5.0-beta | MIT |
+
+使用原生语音程序时，只需按指南准备音频依赖、原生库和语音文件，无需安装完整的 CosyVoice Python 环境。具体步骤见[构建原生语音程序](docs/USAGE.zh-CN.md#构建原生语音程序)。
 
 ## 本地资产
 
-- 本仓库不含模型权重、参考音频、Cubism Core、角色模型、纹理与动作文件。第三方资源的授权及署名要求由各自的提供方规定。
-- 使用自备语音时，请取得声音提供者授权，并按实际素材要求署名。示例表情映射只演示参数配置，导入前请按自己的角色调整。
-- 参见[模型导入与运行指南](docs/USAGE.zh-CN.md#模型导入)。
+- 仓库不含模型权重、参考音频、Cubism Core、角色模型、纹理和动作文件。[导入工具](tools/prepare-assets.mjs)可用 `--core` 直接指定本机 SDK 中的 Core，配合 `--license` 复制许可文件。`--ref` 仅用于兼容已有的 `live2d-pet/packages/plugin/vendor` 目录布局。SDK 和角色模型需自行获取。
+- 使用角色或声音前，请向权利人确认授权范围和署名要求。示例表情映射只演示参数配置，导入前请按自己的角色调整。详见[模型导入](docs/USAGE.zh-CN.md#模型导入)。

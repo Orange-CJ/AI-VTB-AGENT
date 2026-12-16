@@ -1,4 +1,4 @@
-// Timing/attack-release adapted from REF envelope.js (Apache-2.0); see THIRD_PARTY.md.
+// Device timestamps already include output latency. Apply only the stage buffer here.
 import { initial } from '../../contracts/index'
 import type { VisemeId } from '../../contracts/index'
 export class EnvelopePlayer {
