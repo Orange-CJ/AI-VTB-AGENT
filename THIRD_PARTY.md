@@ -5,7 +5,7 @@
 ## 代码来源
 
 - [CosyVoice 补丁](workers/patches/)包含 [Lourdle/cosyvoice.cpp](https://github.com/Lourdle/cosyvoice.cpp/tree/81a67997e6234adde2c302e29954d0972a26f83a) 的部分源码，保留[上游 MIT 许可](LICENSES/cosyvoice.cpp-MIT.txt)。补丁涉及停止同步、重复采样和流式静音过滤，构建时应用到本地检出的源码。
-- [Web 弹幕适配器](workers/bili.py)通过 [blivedm](https://github.com/xfgryujk/blivedm/tree/3bf17fe862b8c2fc6bc04c81c3f0c5db95de93d6) 只读接收事件。blivedm 单独安装，随附[上游 MIT 许可](LICENSES/blivedm-MIT.txt)供查阅。文本清洗、白名单和上下文长度限制参考了 `dsh-bili-danmaku-lite`（MIT）的设计。
+- [Web 弹幕适配器](workers/bili.py)通过 [blivedm](https://github.com/xfgryujk/blivedm/tree/3bf17fe862b8c2fc6bc04c81c3f0c5db95de93d6) 只读接收事件。安装时，[构建脚本](workers/blivedm-compat/build_blivedm.py)从该提交取出原始 Python 源码和 [MIT 许可](LICENSES/blivedm-MIT.txt)，按[本项目的依赖声明](workers/blivedm-compat/pyproject.toml)构建本地版本 `1.1.7+vtb.1`。上游的版本限制阻止安装已修复安全问题的 Brotli 和 aiohttp。文本清洗、白名单和上下文长度限制参考了 `dsh-bili-danmaku-lite`（MIT）的设计。
 
 ## 依赖和上游版本
 

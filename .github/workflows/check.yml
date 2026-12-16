@@ -14,9 +14,13 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
-          cache-dependency-path: workers/requirements*.txt
+          cache-dependency-path: |
+            workers/requirements*.txt
+            workers/blivedm-compat/pyproject.toml
+            workers/blivedm-compat/build_blivedm.py
       - run: npm ci
       - run: python -m pip install -r workers/requirements.txt -r workers/requirements-test.txt
+      - run: python -m pip check
       - run: npm run check
       - run: node --check contracts/modelAssets.mjs && node --check contracts/emotions-core.mjs && node --check desktop/auth.mjs && node --check desktop/cli.mjs && node --check desktop/shutdown.mjs && node --check desktop/launch.mjs && node --check desktop/main.mjs && node --check server/config-source.mjs && node --check tools/accept.mjs && node --check tools/hardware-cdp.mjs && node --check tools/hardware-exercise.mjs && node --check tools/hardware-session.mjs && node --check tools/prepare-assets.mjs
       - run: node --check contracts/shutdown.mjs && node --check tools/stage-obs.mjs && node --check plugins/examples/chat-greeting/index.mjs && node --check plugins/examples/stage-caption/index.mjs

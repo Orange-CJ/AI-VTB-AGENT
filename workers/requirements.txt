@@ -1,2 +1,3 @@
 -r requirements-audio.txt
-blivedm @ git+https://github.com/xfgryujk/blivedm.git@3bf17fe862b8c2fc6bc04c81c3f0c5db95de93d6
+# Run pip from the repository root. See blivedm-compat/pyproject.toml for dependency pins.
+./workers/blivedm-compat

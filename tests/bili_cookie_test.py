@@ -6,6 +6,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import brotli
+from blivedm.clients.ws_base import HEADER_STRUCT, Operation, ProtoVer
 from yarl import URL
 
 from workers import bili
@@ -31,6 +33,26 @@ class BiliCookieTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(jar.filter_cookies(URL(endpoint)))
 
         self.assertFalse(make_cookie_jar('').filter_cookies(URL('https://api.bilibili.com/')))
+
+
+class BiliCompressionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_brotli_batch_preserves_sc_and_delete_order(self):
+        def packet(body, version=ProtoVer.NORMAL):
+            size = HEADER_STRUCT.size
+            return HEADER_STRUCT.pack(size + len(body), size, version, Operation.SEND_MSG_REPLY, 1) + body
+
+        key = 2**53 + 1
+        message = {'cmd': 'SUPER_CHAT_MESSAGE', 'data': {'id': key}}
+        delete = {'cmd': 'SUPER_CHAT_MESSAGE_DELETE', 'data': {'ids': [key]}}
+        batch = b''.join(packet(json.dumps(event).encode()) for event in (message, delete))
+        client = bili.Client(42)
+        self.addAsyncCleanup(client.close)
+        client.set_handler(Handler())
+        with patch.object(bili, 'output', queue.Queue()) as output:
+            await client._parse_ws_message(packet(brotli.compress(batch), ProtoVer.BROTLI))
+            self.assertEqual(output.get_nowait()['raw']['data']['id'], str(key))
+            self.assertEqual(output.get_nowait()['raw']['data']['ids'], [str(key)])
+            self.assertTrue(output.empty())
 
 
 class BiliShutdownTest(unittest.TestCase):

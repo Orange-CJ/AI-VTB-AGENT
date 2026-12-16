@@ -15,6 +15,7 @@ blivedm 依赖
 
 Copyright (c) 2018 xfgryujk
 
-workers/bili.py 使用 blivedm 接收直播间消息。该依赖按 workers/requirements.txt 单独安装。
+workers/bili.py 使用 blivedm 接收直播间消息。安装时按 workers/blivedm-compat/pyproject.toml 构建本地版本 1.1.7+vtb.1。
+构建使用上游 Python 源码和 MIT 许可，仅调整打包元数据和依赖声明。
 https://github.com/xfgryujk/blivedm/tree/3bf17fe862b8c2fc6bc04c81c3f0c5db95de93d6
 MIT 许可见 LICENSES/blivedm-MIT.txt。

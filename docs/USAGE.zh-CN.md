@@ -20,7 +20,10 @@ if (-not (Test-Path -LiteralPath config.local.json)) {
 
 # 连接真实直播间时使用完整依赖，包含上述音频包。需要 Git。
 .venv/Scripts/python -m pip install -r workers/requirements.txt
+.venv/Scripts/python -m pip check
 ```
+
+**已有直播环境也要重新运行上面的完整依赖安装和检查命令。** 请从仓库根目录执行。普通安装和设备锁文件都使用[本地构建配置](../workers/blivedm-compat/pyproject.toml)。安装时需要连接 GitHub 和 PyPI，Git 会将固定版本的 `blivedm` 检出到临时目录。构建出的 `1.1.7+vtb.1` 使用更新的 Brotli、aiohttp 和 yarl。可以用 `.venv/Scripts/python -m pip show blivedm Brotli aiohttp yarl` 核对版本。只做离线语音时可跳过这一步。
 
 **桌面端单独准备 Electron。** `npm ci` 安装的 Electron 44.9.1 包可能还没有桌面程序。需要桌面时，在联网准备阶段手动执行 `node -p "require('electron')"`，这条命令会在程序缺失时下载并解压，成功后返回可执行文件路径。只检查本机文件可用 `Test-Path -LiteralPath node_modules/electron/dist/electron.exe -PathType Leaf`。启动脚本发现缺件会报错退出，不会下载。
 
