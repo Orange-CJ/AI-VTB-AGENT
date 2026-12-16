@@ -1,0 +1,6 @@
+{
+  "id": "stage-caption",
+  "apiVersion": 1,
+  "entry": "index.mjs",
+  "permissions": ["stage.read"]
+}

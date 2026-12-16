@@ -1,0 +1,180 @@
+import collections
+import importlib.util
+import io
+import json
+import pathlib
+import queue
+import tempfile
+import threading
+import time
+import unittest
+import wave
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+UNWRITABLE_TAP = str(pathlib.Path(__file__) / 'capture')
+SPEC = importlib.util.spec_from_file_location('workers_device', ROOT / 'workers' / 'device.py')
+device = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(device)
+
+
+class DeviceDspTest(unittest.TestCase):
+    def test_check_probes_the_same_wasapi_format_without_opening_the_stream(self):
+        args = ['device', '--check', json.dumps(dict(device=None, fillers=[]))]
+        with patch.object(device, 'sd', MagicMock()) as sd, patch.object(device.sys, 'argv', args), \
+             patch.object(device, 'emit_stdout') as emit:
+            api = {'name': 'Windows WASAPI', 'default_output_device': 7}
+            sd.query_hostapis.side_effect = [[api], api]
+            sd.query_devices.return_value = {'hostapi': 2, 'index': 7}
+            device.main()
+        sd.OutputStream.assert_not_called()
+        sd.WasapiSettings.assert_called_once_with(exclusive=False)
+        sd.check_output_settings.assert_called_once_with(device=7, channels=1, dtype='float32', samplerate=48000,
+                                                         extra_settings=sd.WasapiSettings.return_value)
+        emit.assert_called_once_with(sd.query_devices.return_value)
+
+    def test_check_rejects_missing_filler_before_probing_output(self):
+        args = ['device', '--check', json.dumps(dict(device=None, fillers=[UNWRITABLE_TAP]))]
+        with patch.object(device, 'sd', MagicMock()) as sd, patch.object(device.sys, 'argv', args):
+            with self.assertRaises(OSError):
+                device.main()
+        sd.check_output_settings.assert_not_called()
+        sd.OutputStream.assert_not_called()
+
+    def test_check_and_playback_reject_empty_or_truncated_filler(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(device, 'sd', MagicMock()) as sd:
+            path = pathlib.Path(root) / 'filler.wav'
+            config = json.dumps(dict(device=0, fillers=[str(path)]))
+            for count in (0, 20):
+                with wave.open(str(path), 'wb') as out:
+                    out.setparams((1, 2, 48000, 0, 'NONE', ''))
+                    out.writeframes(b'\x01\x00' * count)
+                if count:
+                    path.write_bytes(path.read_bytes()[:-2])
+                for mode in ([], ['--check']):
+                    with patch.object(device.sys, 'argv', ['device', *mode, config]):
+                        with self.assertRaisesRegex(ValueError, 'empty or truncated'):
+                            device.main()
+            sd.OutputStream.assert_not_called()
+            sd.check_output_settings.assert_not_called()
+
+    def test_unwritable_render_tap_reports_worker_error(self):
+        config = dict(renderTap=UNWRITABLE_TAP, device=0, fadeMs=1, interruptFadeMs=1, fillers=[])
+        with patch.object(device, 'sd', MagicMock()) as sd, patch.object(device.sys, 'argv', ['device', json.dumps(config)]), \
+             patch.object(device.sys, 'stdin', io.StringIO('')), patch.object(device, 'emit_stdout') as emit:
+            device.main()
+        sd.OutputStream.assert_not_called()
+        events = [call.args[0] for call in emit.call_args_list]
+        self.assertTrue(any(e['type'] == 'error' and 'capture.wav' in e['message'] for e in events), events)
+        self.assertFalse(any(e['type'] == 'ready' for e in events), events)
+
+    def test_writer_cancels_pending_acks_when_stdout_disconnects(self):
+        config = dict(renderTap=None, device=0, fadeMs=1, interruptFadeMs=1, fillers=[])
+        for shutdown in (False, True):
+            with self.subTest(shutdown=shutdown):
+                events = queue.SimpleQueue()
+                future = (time.time() + 60) * 1000
+                first_ack = {'type': 'cutoff_done', 'id': 'first', 'ts': future}
+                events.put(first_ack)
+                events.put({'type': 'ended', 'id': 'second', 'ts': future})
+                capacity = {'type': 'capacity', 'samples': 960}
+                events.put(None if shutdown else capacity)
+                timers = [MagicMock(), MagicMock()]
+                failed = threading.Event()
+                sd = MagicMock()
+                stream = sd.OutputStream.return_value
+
+                def enter_stream():
+                    self.assertTrue(failed.wait(2))
+                    return stream
+
+                def disconnect(_event):
+                    failed.set()
+                    raise BrokenPipeError('stdout disconnected')
+
+                stream.__enter__.side_effect = enter_stream
+                with (
+                    patch.object(device, 'sd', sd),
+                    patch.object(device.sys, 'argv', ['device', json.dumps(config)]),
+                    patch.object(device.sys, 'stdin', io.StringIO('')),
+                    patch.object(device.queue, 'SimpleQueue', return_value=events),
+                    patch.object(device.threading, 'Timer', side_effect=timers),
+                    patch.object(device.threading, 'excepthook') as thread_error,
+                    patch.object(device, 'emit_stdout', side_effect=disconnect) as emit,
+                ):
+                    device.main()
+
+                emit.assert_called_once_with(first_ack if shutdown else capacity)
+                thread_error.assert_not_called()
+                for timer in timers:
+                    timer.start.assert_called_once_with()
+                    timer.cancel.assert_called_once_with()
+
+    def test_writer_suppresses_stdout_error_while_reporting_tap_open_failure(self):
+        config = dict(renderTap=UNWRITABLE_TAP, device=0, fadeMs=1, interruptFadeMs=1, fillers=[])
+        with (
+            patch.object(device, 'sd', MagicMock()) as sd,
+            patch.object(device.sys, 'argv', ['device', json.dumps(config)]),
+            patch.object(device.threading, 'excepthook') as thread_error,
+            patch.object(device, 'emit_stdout', side_effect=OSError('stdout unavailable')) as emit,
+        ):
+            device.main()
+        sd.OutputStream.assert_not_called()
+        emit.assert_called_once()
+        self.assertEqual(emit.call_args.args[0]['type'], 'error')
+        thread_error.assert_not_called()
+
+    def test_compute_envelope_features_separates_vowel_spectra(self):
+        silence = np.zeros(device.HOP, dtype=np.float32)
+        rms_s, high_s = device.compute_envelope_features(silence)
+        self.assertEqual(rms_s, 0.0)
+        self.assertEqual(high_s, 0.0)
+
+        t = np.arange(device.HOP, dtype=np.float32) / device.RATE
+        low_vowel = (0.25 * np.sin(2 * np.pi * 450.0 * t)).astype(np.float32)
+        mid_vowel = (0.25 * np.sin(2 * np.pi * 1200.0 * t)).astype(np.float32)
+        high_vowel = (0.25 * np.sin(2 * np.pi * 3200.0 * t)).astype(np.float32)
+
+        rms_low, high_low = device.compute_envelope_features(low_vowel)
+        rms_mid, high_mid = device.compute_envelope_features(mid_vowel)
+        rms_hi, high_hi = device.compute_envelope_features(high_vowel)
+
+        self.assertGreater(rms_low, 0.15)
+        self.assertGreater(rms_mid, 0.15)
+        self.assertGreater(rms_hi, 0.15)
+        self.assertLess(high_low, 0.16)
+        self.assertGreater(high_mid, 0.20)
+        self.assertLess(high_mid, 0.34)
+        self.assertGreater(high_hi, 0.55)
+        self.assertLessEqual(high_hi, 1.0)
+
+    def test_drain_speech_blocks_emits_played_on_sentence_index_transitions(self):
+        blocks = collections.deque([
+            {'id': 'turn-1', 'index': 0, 'pcm': np.full(500, 0.1, dtype=np.float32), 'pos': 0},
+            {'id': 'turn-1', 'index': 1, 'pcm': np.full(8000, 0.2, dtype=np.float32), 'pos': 0},
+        ])
+        end_ids = set()
+        out_col = np.zeros(device.HOP, dtype=np.float32)
+        base_ts = 1000.0
+        pos, consumed, active_id, active_index, active_started, events = device.drain_speech_blocks(
+            blocks, end_ids, None, None, False, out_col, device.HOP, base_ts, 0.01
+        )
+        self.assertEqual(pos, device.HOP)
+        self.assertEqual(consumed, device.HOP)
+        self.assertEqual(active_id, 'turn-1')
+        self.assertEqual(active_index, 1)
+        self.assertTrue(active_started)
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]['type'], 'played')
+        self.assertEqual(events[0]['index'], 0)
+        self.assertAlmostEqual(events[0]['ts'], base_ts, places=4)
+        self.assertEqual(events[1]['type'], 'played')
+        self.assertEqual(events[1]['index'], 1)
+        self.assertAlmostEqual(events[1]['ts'], base_ts + 500 * 1000 / device.RATE, places=4)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,36 @@
+{
+  "id": "meme-wiki",
+  "apiVersion": 1,
+  "entry": "index.mjs",
+  "permissions": [
+    "context.provide",
+    "tool.provide",
+    "admin.provide"
+  ],
+  "admin": {
+    "ui": "meme-wiki",
+    "actions": ["list", "upsert", "delete", "test"]
+  },
+  "tools": [
+    {
+      "name": "lookup",
+      "description": "仅在观众追问陌生网络梗、已有资料不足时，查询梗义。",
+      "parameters": {
+        "query": {
+          "type": "string",
+          "description": "一个梗名或原话，不含个人资料"
+        }
+      }
+    },
+    {
+      "name": "example",
+      "description": "观众明确想听接梗例句、且已有资料不足时，查一条口语示例。",
+      "parameters": {
+        "query": {
+          "type": "string",
+          "description": "一个梗名或原话，不含个人资料"
+        }
+      }
+    }
+  ]
+}

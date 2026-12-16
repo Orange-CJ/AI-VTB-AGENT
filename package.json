@@ -1,0 +1,31 @@
+{
+  "name": "local-live2d-vtuber",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0"
+  },
+  "workspaces": [
+    "web"
+  ],
+  "scripts": {
+    "dev": "tsx server/main.ts",
+    "build": "npm run build --workspace web",
+    "check": "tsc --noEmit",
+    "test:quick": "tsx --test tests/context.test.ts tests/sentence.test.ts tests/tts.test.ts tests/stage.test.ts tests/stage-transitions.test.ts tests/hud.test.ts tests/studio.test.ts",
+    "test": "tsx --test --test-timeout=60000 tests/*.test.ts",
+    "desktop": "node desktop/launch.mjs",
+    "prepare:assets": "node tools/prepare-assets.mjs",
+    "prepare:fillers": "tsx tools/generate-fillers.ts"
+  },
+  "dependencies": {
+    "ws": "8.22.2"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.3",
+    "@types/ws": "8.18.1",
+    "electron": "44.9.1",
+    "tsx": "4.20.6",
+    "typescript": "5.9.3"
+  }
+}

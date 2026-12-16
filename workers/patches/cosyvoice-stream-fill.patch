@@ -1,0 +1,107 @@
+diff --git a/src/cosyvoice-model.h b/src/cosyvoice-model.h
+--- a/src/cosyvoice-model.h
++++ b/src/cosyvoice-model.h
+@@ -66,6 +66,9 @@
+     // survive across llm_job_ext() calls that continue the same generation
+     // (streaming chunks), so it lives in the worker instead of the job call.
+     uint32_t silent_token_num{0};
++    // Streaming only: require lookahead past this chunk and bound all draws, including silence.
++    uint32_t stream_chunk_end{0};
++    uint32_t stream_draws{0};
+
+     cosyvoice_kv_cache llm_kv_cache;
+     cosyvoice_kv_cache dit_kv_cache;
+diff --git a/src/cosyvoice-llm-job.cpp b/src/cosyvoice-llm-job.cpp
+--- a/src/cosyvoice-llm-job.cpp
++++ b/src/cosyvoice-llm-job.cpp
+@@ -151,6 +151,10 @@
+
+         for (uint32_t n = llm_get_n_accepted_tokens();; ++n)
+         {
++            // Filtering consumes draws, not speech slots. Keep the original total
++            // decode limit (inclusive index plus one lookahead), even in long silence.
++            if (worker->stream_chunk_end && ++worker->stream_draws > max_len + 2)
++                throw std::runtime_error("Acoustic token budget exhausted before EOS.");
+             llm_prepare_probs(n > min_len);
+             const auto token_id = llm_sample_token();
+             if (token_id == -1)
+@@ -161,12 +165,21 @@
+                 break;
+             }
+
++            if (is_stop_requested())
++            {
++                worker->llm_input = nullptr;
++                cosyvoice_call_ggml_log_callback(GGML_LOG_LEVEL_INFO, "LLM generation stopped by user.\n");
++                if (params.builtin_sampler_rng_policy == COSYVOICE_BUILTIN_SAMPLER_RNG_POLICY_RESET_PER_SESSION)
++                    reset_builtin_sampler_rng();
++                return false;
++            }
++
+             if (silent_tokens.count(token_id))
+             {
+                 ++cur_silent_token_num;
+                 if (cur_silent_token_num > max_silent_token_num)
+                 {
+-                    if (n > limit)
++                    if (n > limit && llm_get_n_accepted_tokens() > worker->stream_chunk_end)
+                         break;
+
+                     // Excess silence is not emitted, but the token still enters
+@@ -183,16 +196,7 @@
+
+             llm_accept_token(token_id);
+
+-            if (is_stop_requested())
+-            {
+-                worker->llm_input = nullptr;
+-                cosyvoice_call_ggml_log_callback(GGML_LOG_LEVEL_INFO, "LLM generation stopped by user.\n");
+-                if (params.builtin_sampler_rng_policy == COSYVOICE_BUILTIN_SAMPLER_RNG_POLICY_RESET_PER_SESSION)
+-                    reset_builtin_sampler_rng();
+-                return false;
+-            }
+-
+-            if (n > limit)
++            if (n > limit && llm_get_n_accepted_tokens() > worker->stream_chunk_end)
+                 break;
+
+             cur = speech_emb + token_id * speech_row_size;
+diff --git a/src/cosyvoice.cpp b/src/cosyvoice.cpp
+--- a/src/cosyvoice.cpp
++++ b/src/cosyvoice.cpp
+@@ -511,6 +511,7 @@
+         use_count_guard guard(ctx);
+
+         ctx->llm_clear_accepted_tokens();
++        guard.worker->stream_draws = 0;
+         uint32_t n_tokens = 0;
+         bool final = false;
+         do
+@@ -521,18 +522,24 @@
+                 return false;
+
+             if (!final)
+-                if (!ctx->llm_job_ext(text, text_len, prompt, chunk_tokens + 1, &final))
++            {
++                // Non-final chunks need at least one token of lookahead after silence filtering.
++                guard.worker->stream_chunk_end = n_tokens + chunk_tokens;
++                const bool ok = ctx->llm_job_ext(text, text_len, prompt, chunk_tokens + 1, &final);
++                guard.worker->stream_chunk_end = 0;
++                if (!ok || (!final && ctx->llm_get_n_accepted_tokens() <= n_tokens + chunk_tokens))
+                     goto cleanup;
++            }
+
+             n_tokens = std::min(n_tokens + chunk_tokens, ctx->llm_get_n_accepted_tokens());
+
+             cosyvoice_generated_speech result = {};
+-            if (!ctx->token2wav_ext(ctx->llm_get_accepted_tokens(), n_tokens, speed, prompt, true, ctx->llm_get_n_accepted_tokens() == n_tokens, &result))
++            if (!ctx->token2wav_ext(ctx->llm_get_accepted_tokens(), n_tokens, speed, prompt, true, final && ctx->llm_get_n_accepted_tokens() == n_tokens, &result))
+                 goto cleanup;
+
+             if (result.data && result.length > 0
+                 && !callback(result.data, result.length, user_data))
+                 goto cleanup;
+-        } while (n_tokens != ctx->llm_get_n_accepted_tokens());
++        } while (!final || n_tokens != ctx->llm_get_n_accepted_tokens());
+
+         return true;

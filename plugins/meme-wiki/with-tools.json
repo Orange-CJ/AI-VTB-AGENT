@@ -1,0 +1,16 @@
+{
+  "plugins": [
+    {
+      "manifest": "plugin.json",
+      "grant": [
+        "context.provide",
+        "tool.provide",
+        "admin.provide"
+      ],
+      "tools": [
+        "lookup",
+        "example"
+      ]
+    }
+  ]
+}

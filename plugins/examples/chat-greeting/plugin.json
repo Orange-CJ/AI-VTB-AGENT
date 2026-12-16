@@ -1,0 +1,6 @@
+{
+  "id": "chat-greeting",
+  "apiVersion": 1,
+  "entry": "index.mjs",
+  "permissions": ["chat.publish"]
+}

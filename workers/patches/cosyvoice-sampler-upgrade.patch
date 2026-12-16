@@ -1,0 +1,78 @@
+diff --git a/src/cosyvoice-llm.cpp b/src/cosyvoice-llm.cpp
+index 0c5e16f..5a300b6 100644
+--- a/src/cosyvoice-llm.cpp
++++ b/src/cosyvoice-llm.cpp
+@@ -517,36 +517,42 @@
+ {
+     std::uniform_real_distribution<float> dist(0.0f, 1.0f);
+     float nucleus_random = dist(workers[worker_no].sampler_rng);
++    int sampled_token = -1;
+     for (int i = 0; i != k; ++i)
+     {
+-        nucleus_random -= nucleus_probs[i].prob;
+-        if (nucleus_random <= 0.0f)
+-        {
+-            int sampled_token = nucleus_probs[i].token_id;
+-            int repeat_count = 0;
+-            for (auto t : std::ranges::views::reverse(std::span(accepted_tokens, n_accepted_tokens)) | std::ranges::views::take(sampling_params->win_size))
+-                if (t == sampled_token)
+-                    ++repeat_count;
+-            if (repeat_count < sampling_params->win_size * sampling_params->tau_r) return sampled_token;
+-
+-            double fallback_mass = 0.0;
+-            for (uint32_t j = 0; j != size; ++j)
+-            {
+-                if (j != static_cast<uint32_t>(sampled_token) && probs[j] > 0.0f)
+-                    fallback_mass += probs[j];
+-            }
+-            const double fallback_target = dist(workers[worker_no].sampler_rng) * fallback_mass;
+-            double fallback_cumulative = 0.0;
+-            for (uint32_t j = 0; j != size; ++j)
+-            {
+-                if (j == static_cast<uint32_t>(sampled_token) || probs[j] <= 0.0f)
+-                    continue;
+-                fallback_cumulative += probs[j];
+-                if (fallback_target < fallback_cumulative)
+-                    return static_cast<int>(j);
+-            }
+-            break;
+-        }
+-    }
+-    return -1;
+-}
++        const float p = nucleus_probs[i].prob;
++        if (p == 0.0f) continue; // A masked stop token cannot win even on a zero draw.
++        if (!(p > 0.0f && p <= 1.0f)) return -1;
++        // Float normalization can leave a small positive remainder at the upper bound.
++        sampled_token = nucleus_probs[i].token_id;
++        nucleus_random -= p;
++        if (nucleus_random <= 0.0f) break;
++    }
++    if (sampled_token < 0) return -1;
++
++    int repeat_count = 0;
++    for (auto t : std::ranges::views::reverse(std::span(accepted_tokens, n_accepted_tokens)) | std::ranges::views::take(sampling_params->win_size))
++        if (t == sampled_token)
++            ++repeat_count;
++    if (repeat_count < sampling_params->win_size * sampling_params->tau_r) return sampled_token;
++
++    const auto eligible = [&](uint32_t j) {
++        return j != static_cast<uint32_t>(sampled_token) && probs[j] > 0.0f && probs[j] <= 1.0f;
++    };
++    double fallback_mass = 0.0;
++    for (uint32_t j = 0; j != size; ++j)
++        if (eligible(j)) fallback_mass += probs[j];
++    if (fallback_mass == 0.0) return sampled_token;
++
++    const double fallback_target = dist(workers[worker_no].sampler_rng) * fallback_mass;
++    double fallback_cumulative = 0.0;
++    int last_candidate = sampled_token;
++    for (uint32_t j = 0; j != size; ++j)
++    {
++        if (!eligible(j)) continue;
++        last_candidate = static_cast<int>(j);
++        fallback_cumulative += probs[j];
++        if (fallback_target < fallback_cumulative) break;
++    }
++    return last_candidate;
++}

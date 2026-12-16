@@ -1,0 +1,11 @@
+{
+  "plugins": [
+    {
+      "manifest": "plugin.json",
+      "grant": [
+        "context.provide",
+        "admin.provide"
+      ]
+    }
+  ]
+}

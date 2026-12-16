@@ -1,0 +1,277 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer, type ServerResponse } from 'node:http'
+import { normalizeChunk } from '../contracts/wire'
+import { LLMStreamWorker, makeSummarizer } from '../server/LLMStreamWorker'
+import { baseSettings } from './fixtures'
+
+test('summary prompts keep local identifiers out of model input without changing the revocation batch', async t => {
+  const send = t.mock.method(LLMStreamWorker.prototype, 'summarize', async () => '已摘要')
+  const signal = new AbortController().signal
+  const summarize = makeSummarizer('test', { url: '', model: 'test' }, () => baseSettings, signal)
+  const data = { kind: 'sc', nickname: '甲', ask: '几点？', said: '三点。', delivery: 'spoken', ending: 'done' } as const
+  const pair = { ...data, id: 'turn', eventId: 'raw', captionChars: 3 }
+  await summarize('旧摘要', [pair], signal)
+  const [messages] = send.mock.calls[0].arguments
+  assert.ok(messages)
+  assert.deepEqual(JSON.parse(messages.at(-1)!.content), { old: '旧摘要', batch: [data] })
+  assert.equal(pair.eventId, 'raw')
+})
+
+test('backpressure on final content does not consume the SSE tail budget', async t => {
+  const raw: object[] = []
+  let tail!: ServerResponse
+  const server = createServer((req, res) => {
+    req.resume()
+    tail = res
+    res.write('data: {"choices":[{"delta":{"content":"末句"},"finish_reason":"stop"}]}\n\n')
+  })
+  await new Promise<void>(ok => server.listen(0, '127.0.0.1', ok))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const worker = new LLMStreamWorker('test', baseSettings, AbortSignal.timeout(3000), {
+    url: 'http://127.0.0.1:' + address.port, model: 'fixture', onProviderUsage: value => raw.push(value),
+  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const stream = worker.stream([])
+  assert.deepEqual((await stream.next()).value, { type: 'text', delta: '末句' })
+  t.mock.timers.tick(10000)
+  tail.end('data: {"choices":[],"usage":{"completion_tokens":5,"total_tokens":13,"prompt_tokens_details":{"cached_tokens":3}}}\n\ndata: [DONE]\n\n')
+  assert.deepEqual((await stream.next()).value, { type: 'done', finishReason: 'stop', usage: { completion_tokens: 5 } })
+  assert.deepEqual(raw, [{ completion_tokens: 5, total_tokens: 13, prompt_tokens_details: { cached_tokens: 3 } }])
+  assert.equal((await stream.next()).done, true)
+})
+
+test('trusted content with an open object can exceed the raw limit and collect a usage-only tail', async t => {
+  const body = '{"a":' + '文'.repeat(1100000)
+  const server = createServer((_req, res) => {
+    for (let i = 0; i < body.length; i += 64000) {
+      res.write('data: ' + JSON.stringify({ error: null, choices: [{ delta: { content: body.slice(i, i + 64000) } }] }) + '\n\n')
+    }
+    res.end('data: {"error":null,"choices":[{"finish_reason":"stop"}]}\n\ndata: {"id":"tail","error":null,"usage":{"completion_tokens":15}}\n\n')
+  })
+  await new Promise<void>(ok => server.listen(0, '127.0.0.1', ok))
+  t.after(() => new Promise<void>(ok => server.close(() => ok())))
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const worker = new LLMStreamWorker('test', baseSettings, AbortSignal.timeout(10000), {
+    url: 'http://127.0.0.1:' + address.port, model: 'fixture',
+  })
+  const chunks: string[] = []
+  const terminal = []
+  for await (const e of worker.stream([])) {
+    if (e.type === 'text') chunks.push(e.delta)
+    else terminal.push(e)
+  }
+  assert.deepEqual(terminal, [{ type: 'done', finishReason: 'stop', usage: { completion_tokens: 15 } }])
+  assert.equal(chunks.join('') === body, true)
+})
+
+test('normalizeChunk extracts only explicit content and ignores unknown API metadata', () => {
+  for (const emptyError of [null, false, '']) {
+    const events = normalizeChunk({
+      error: emptyError,
+      choices: [
+        {
+          delta: {
+            role: 'assistant',
+            refusal: 'internal refusal text',
+            service_tier: 'scale',
+            annotations: [{ title: 'secret', url: 'https://example.com' }],
+            reasoning_content: '推理片段',
+            content: '你好世界',
+          },
+        },
+      ],
+    })
+    assert.deepEqual(events, [
+      { type: 'reasoning', delta: '推理片段' },
+      { type: 'text', delta: '你好世界' },
+    ])
+  }
+
+  const multi = normalizeChunk({
+    choices: [
+      {
+        delta: {
+          content: [
+            { type: 'text', text: '第一段' },
+            { type: 'image_url', url: 'https://example.com/a.png' },
+            { type: 'text', text: '第二段' },
+          ],
+        },
+      },
+    ],
+  })
+  assert.deepEqual(multi, [{ type: 'text', delta: '第一段第二段' }])
+
+  const metadataOnly = normalizeChunk({
+    choices: [{ delta: { refusal: 'cannot comply', extra_meta: 'do not speak' } }],
+  })
+  assert.deepEqual(metadataOnly, [])
+  assert.deepEqual(normalizeChunk({ choices: [], usage: { prompt_tokens: '1' } }), [])
+  assert.deepEqual(normalizeChunk({ choices: [], usage: { prompt_tokens: -1, prompt_cache_hit_tokens: 2.5 } }), [])
+  assert.deepEqual(normalizeChunk({ choices: [{ finish_reason: 'stop' }], usage: {} }), [
+    { type: 'done', finishReason: 'stop' },
+  ])
+
+  for (const status of ['401', '403', '429']) {
+    const [event] = normalizeChunk({ status, error: { code: 'provider_failure' } })
+    assert.ok(event.type === 'error')
+    assert.equal(event.status, Number(status))
+    assert.equal(event.retriable, status === '429')
+  }
+  const [nested] = normalizeChunk({ status: '401junk', error: { status: '403', code: '429' } })
+  assert.ok(nested.type === 'error')
+  assert.equal(nested.status, 403)
+  const err = normalizeChunk({ status: 429, error: { code: 'rate_limit', message: 'slow down' } })
+  assert.deepEqual(err, [{ type: 'error', status: 429, code: 'rate_limit', message: 'slow down', retriable: true }])
+  assert.deepEqual(normalizeChunk({ status: 0, error: { code: 'invalid', message: 'bad' } }), [
+    { type: 'error', status: null, code: 'invalid', message: 'bad', retriable: false },
+  ])
+})
+
+test('M22 quoted SSE strings end before a split raw emotion marker', async t => {
+  const server = createServer((_req, res) => {
+    res.end('data: "开头"\n\ndata: [emot\n\ndata: ion:happy]你好\n\ndata: {"choices":[{"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.close() })
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const worker = new LLMStreamWorker('fixture', baseSettings, AbortSignal.timeout(3000), {
+    url: 'http://127.0.0.1:' + address.port, model: 'test',
+  })
+  const events = []
+  for await (const event of worker.stream([])) events.push(event)
+  assert.equal(events.flatMap(e => e.type === 'text' ? e.delta : []).join(''), '开头[emotion:happy]你好')
+  assert.equal(events.at(-1)?.type, 'done')
+})
+
+test('an explicit attempt budget is shared across turns and caps the requested completion', async t => {
+  const limits: number[] = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', bytes => { body += bytes })
+    req.on('end', () => {
+      limits.push(JSON.parse(body).max_tokens)
+      res.end('data: {"choices":[{"delta":{"content":"你好"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+    })
+  })
+  server.listen(0, '127.0.0.1')
+  t.after(() => { server.close() })
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const endpoint = { url: 'http://127.0.0.1:' + address.port, model: 'test', budget: { remaining: 1, maxTokens: 384 } }
+  const run = async () => {
+    const worker = new LLMStreamWorker('test', baseSettings, AbortSignal.timeout(3000), endpoint)
+    let last
+    for await (const event of worker.stream([{ role: 'user', content: 'hi' }])) last = event.type
+    return last
+  }
+  assert.equal(await run(), 'done')
+  assert.equal(await run(), 'error')
+  assert.deepEqual(limits, [384])
+})
+
+test('LLMStreamWorker supports configurable loopback endpoint and model name', async () => {
+  let receivedModel = ''
+  const mockLlm = createServer((req, res) => {
+    let body = ''
+    req.on('data', c => {
+      body += c
+    })
+    req.on('end', () => {
+      receivedModel = JSON.parse(body).model
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write('data:  [\r\rdata: emot\r\rdata: {"choices":[{"delta":{}}]}\r\r')
+      res.write('data: {"choices":[{"delta":{"content":"ion:hap"}}]}\r\rdata: py]你好！\r\r')
+      res.write('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+      res.end('data: [DONE]\n\n')
+    })
+  })
+  mockLlm.listen(0, '127.0.0.1')
+  await once(mockLlm, 'listening')
+  try {
+    const address = mockLlm.address()
+    assert.ok(address && typeof address === 'object')
+    const ac = new AbortController()
+    const worker = new LLMStreamWorker('test-key', { ...baseSettings, thinking: 'disabled' }, ac.signal, {
+      url: `http://127.0.0.1:${address.port}/v1/chat/completions`,
+      model: 'local-qwen-test',
+    })
+    const texts: string[] = []
+    let sawDone = false
+    for await (const ev of worker.stream([{ role: 'user', content: 'hi' }])) {
+      if (ev.type === 'text') texts.push(ev.delta)
+      if (ev.type === 'done') sawDone = true
+    }
+    assert.equal(receivedModel, 'local-qwen-test')
+    assert.equal(texts.join(''), ' [emotion:happy]你好！')
+    assert.equal(sawDone, true)
+  } finally {
+    await new Promise<void>(resolve => mockLlm.close(() => resolve()))
+  }
+})
+
+test('tool selection releases a direct answer once at stop before waiting for usage', async t => {
+  let tail!: ServerResponse
+  let waiting = false
+  const server = createServer((req, res) => {
+    req.resume()
+    tail = res
+    res.write('data: {"choices":[{"delta":{"content":"直接"}}]}\n\n' +
+      'data: {"choices":[{"delta":{"content":"回答"},"finish_reason":"stop"}]}\n\n')
+  })
+  await new Promise<void>(ok => server.listen(0, '127.0.0.1', ok))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const worker = new LLMStreamWorker('test', { ...baseSettings, thinking: 'disabled' }, AbortSignal.timeout(3000), {
+    url: 'http://127.0.0.1:' + address.port, model: 'fixture',
+  }, undefined, [{ name: 'test__find', description: 'find', parameters: {}, async invoke() { assert.fail() } }])
+  const stream = worker.stream([], () => {
+    waiting = true
+    tail.end('data: {"choices":[],"usage":{"completion_tokens":5}}\n\ndata: [DONE]\n\n')
+  })
+  assert.deepEqual((await stream.next()).value, { type: 'text', delta: '直接回答' })
+  assert.equal(waiting, false)
+  assert.deepEqual((await stream.next()).value, { type: 'done', finishReason: 'stop', usage: { completion_tokens: 5 } })
+  assert.equal(waiting, true)
+  assert.equal((await stream.next()).done, true)
+})
+
+test('invalid tool selection never executes a call or leaks unfinished text on EOF', async t => {
+  let invocations = 0
+  const tool_calls = [{ id: 'a', type: 'function', function: { name: 'test__find', arguments: '{}' } }]
+  const frame = (content: string, finish_reason: string) =>
+    'data: ' + JSON.stringify({ choices: [{ delta: { content, tool_calls }, finish_reason }] }) + '\n\ndata: [DONE]\n\n'
+  const cases = ['data: "只说半句"\n\n', frame('未完成', 'stop'), frame('字'.repeat(8193), 'tool_calls')]
+  const fragment = 'data: ' + JSON.stringify({ choices: [{ delta: { tool_calls } }] }) + '\n\n'
+  cases.push('data: "我查一下。"\n\n' + fragment + 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+  cases.push('data: "前言\n\ndata: ' + JSON.stringify({ choices: [{ delta: {
+    content: '结束"。', tool_calls: [{ ...tool_calls[0], id: 'first' }],
+  } }] }) + '\n\n' + frame('', 'tool_calls'))
+  cases.push(fragment + 'data: {"finish_\n\ndata: reason":"tool_calls"}\n\n',
+    fragment + 'data: {"finish_reason":"tool_calls"}\n\n')
+  for (const stop of ['{"finish_\n\ndata: reason":"stop"}', '{"finish_reason":"stop"}']) {
+    cases.push('data: {"choices":[{"delta":{"content":"我查一下。"}}]}\n\ndata: ' + stop + '\n\n' + frame('', 'tool_calls'))
+  }
+  const server = createServer((req, res) => { req.resume(); res.end(cases.shift()) })
+  await new Promise<void>(ok => server.listen(0, '127.0.0.1', ok))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const worker = new LLMStreamWorker('test', { ...baseSettings, thinking: 'disabled' }, AbortSignal.timeout(3000), {
+    url: 'http://127.0.0.1:' + address.port, model: 'fixture',
+  }, undefined, [{ name: 'test__find', description: 'find', parameters: {}, async invoke() { invocations++; return 'ok' } }])
+  while (cases.length) {
+    const events = []
+    for await (const event of worker.stream([])) events.push(event.type)
+    assert.deepEqual(events, ['error'])
+    assert.equal(invocations, 0)
+  }
+})

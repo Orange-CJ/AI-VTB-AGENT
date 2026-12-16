@@ -1,0 +1,6 @@
+{
+  "plugins": [
+    { "manifest": "stage-caption/plugin.json", "grant": ["stage.read"] },
+    { "manifest": "chat-greeting/plugin.json", "grant": ["chat.publish"] }
+  ]
+}

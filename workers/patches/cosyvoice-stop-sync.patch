@@ -1,0 +1,73 @@
+diff --git a/src/cosyvoice-model.cpp b/src/cosyvoice-model.cpp
+index 67491d0..4b1f239 100644
+--- a/src/cosyvoice-model.cpp
++++ b/src/cosyvoice-model.cpp
+@@ -554,20 +554,18 @@ uint32_t cosyvoice_model::get_n_workers()
+ 
+ void cosyvoice_model::request_stop()
+ {
+-    if (worker->use_count.load(std::memory_order_acquire) == 0)
+-        goto cleanup;
+-
+-    worker->stop_flag.store(true, std::memory_order_release);
++    std::unique_lock<std::mutex> lock(worker->cv_mutex);
++    if (worker->use_count.load(std::memory_order_acquire) != 0)
+     {
+-        std::unique_lock<std::mutex> lock(worker->cv_mutex);
++        worker->stop_flag.store(true, std::memory_order_release);
+         worker->cv.wait(lock, [this]() {
+             return worker->use_count.load(std::memory_order_acquire) == 0;
+         });
+     }
+-
+-cleanup:
+     worker->offset = 0;
+     worker->stop_flag.store(false, std::memory_order_release);
++    lock.unlock();
++    worker->cv.notify_all();
+ }
+ 
+ bool cosyvoice_model::is_stop_requested()
+diff --git a/src/cosyvoice.cpp b/src/cosyvoice.cpp
+index ec2e38f..83d677e 100644
+--- a/src/cosyvoice.cpp
++++ b/src/cosyvoice.cpp
+@@ -29,6 +29,7 @@ uint32_t cosyvoice_generate_random_seed()
+ 
+ use_count_guard::use_count_guard(cosyvoice_model* model) : worker(model->worker)
+ {
++    std::lock_guard<std::mutex> lock(worker->cv_mutex);
+     worker->use_count.fetch_add(1, std::memory_order_relaxed);
+ }
+ 
+@@ -36,19 +37,22 @@ use_count_guard::use_count_guard(cosyvoice_context* ctx)
+ {
+     auto* model = dynamic_cast<cosyvoice_model*>(ctx);
+     worker = model->worker;
+-    if(worker->use_count.load(std::memory_order_acquire) != 0)
+-    {
+-        std::unique_lock<std::mutex> lock(worker->cv_mutex);
+-        worker->cv.wait(lock, [this]() {
+-            return worker->use_count.load(std::memory_order_acquire) == 0;
+-        });
+-    }
++    std::unique_lock<std::mutex> lock(worker->cv_mutex);
++    worker->cv.wait(lock, [this]() {
++        return worker->use_count.load(std::memory_order_acquire) == 0 &&
++               !worker->stop_flag.load(std::memory_order_acquire);
++    });
+     worker->use_count.fetch_add(1, std::memory_order_relaxed);
+ }
+ 
+ use_count_guard::~use_count_guard()
+ {
+-    if (worker->use_count.fetch_sub(1, std::memory_order_release) == 1)
++    bool notify = false;
++    {
++        std::lock_guard<std::mutex> lock(worker->cv_mutex);
++        notify = worker->use_count.fetch_sub(1, std::memory_order_acq_rel) == 1;
++    }
++    if (notify)
+         worker->cv.notify_all();
+ }
+ 
