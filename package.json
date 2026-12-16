@@ -19,7 +19,7 @@
     "prepare:fillers": "tsx tools/generate-fillers.ts"
   },
   "dependencies": {
-    "ws": "8.22.2"
+    "ws": "8.23.0"
   },
   "devDependencies": {
     "@types/node": "22.19.3",
