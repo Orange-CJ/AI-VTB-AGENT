@@ -61,9 +61,53 @@ powershell -NoProfile -File tools/build-loopback.ps1
 
 原生语音仅支持 CosyVoice3，`ttsEngine` 填 `cosy`。采样率从 24 kHz 转为 48 kHz 后送往输出设备。
 
+### 准备语音权重和参考音色
+
+合成语音需要两个文件。`ttsModel` 是主模型，`cosyPrompt` 是从一段授权录音和对应文字提取的音色文件。下面使用 [config.example.json](../config.example.json) 里的路径和哈希。先在项目根目录下创建 `assets/tts/cosy/`。
+
+**下载并核对主模型**
+
+从 [Lourdle 发布的 CosyVoice3 F16 文件页](https://huggingface.co/Lourdle/Fun-CosyVoice3-0.5B-2512-GGUF/blob/ab01740bbbfcc059fd748163787554f7c8977e64/CosyVoice3-2512_F16.gguf) 下载 `CosyVoice3-2512_F16.gguf`，保存到 `assets/tts/cosy/`，然后执行以下检查。
+
+```powershell
+$example = Get-Content -LiteralPath config.example.json -Raw -Encoding UTF8 | ConvertFrom-Json
+$hash = Get-FileHash -LiteralPath $example.ttsModel -Algorithm SHA256 -ErrorAction Stop
+if ($hash.Hash -ne $example.ttsSha256) { throw "主模型校验失败，请核对下载版本和文件完整性" }
+```
+
+已有 `config.local.json` 时，改用这份权重请从示例同时复制 `ttsModel` 和 `ttsSha256`。旧配置中的 `Cosy3-F16-F32HiFT.gguf` 是另行转换的版本，哈希不同。校验失败时请勿直接用本机算出的哈希覆盖示例值。
+
+**用自己的录音制作 `reference.gguf`**
+
+已有兼容的 CosyVoice3 `prompt_speech` GGUF 时，直接把 `cosyPrompt` 指向它，跳过下面的提取步骤。WAV 改扩展名无法得到这个文件。
+
+1. 从[同一版本的前端模型目录](https://huggingface.co/Lourdle/Fun-CosyVoice3-0.5B-2512-GGUF/tree/ab01740bbbfcc059fd748163787554f7c8977e64/frontend-onnx)下载 `speech_tokenizer_v3.onnx` 和 `campplus.onnx`，新建 `assets/tts/cosy/frontend-onnx/` 存放它们。仅提取音色时需要这两个文件。
+2. 将自己录制或已获得语音合成授权的清晰单人录音保存为 `assets/tts/cosy/reference.wav`。将下方 `--prompt-text` 改成录音中说的原话，不加角色指令。录音、转写和生成的音色文件都留在本机。
+3. 直播用的 Worker 构建关闭了 ONNX 前端和 WAV 读取。沿用上一节的源码、PCRE2 和构建环境，单独编译一次带前端的 [cosyvoice-cli](https://github.com/Lourdle/cosyvoice.cpp/blob/81a67997e6234adde2c302e29954d0972a26f83a/docs/TOOLS_zh.md)。下面使用 Visual Studio x64 生成器，缺少 ONNX Runtime 时上游 CMake 会联网下载。
+
+```powershell
+$cmake = './.venv/Lib/site-packages/cmake/data/bin/cmake.exe'
+& $cmake -S dependencies/cosyvoice-cpp -B build/cosy-prompt -A x64 `
+    -DGGML_SOURCE_DIR="$PWD/dependencies/cosy-ggml" -DCOSYVOICE_NO_ICU=ON `
+    -DCOSYVOICE_CLI_NO_PLAYBACK=ON -DCOSYVOICE_SERVER_NO_WEBUI=ON
+if ($LASTEXITCODE) { throw "音色工具配置失败" }
+& $cmake --build build/cosy-prompt --config Release --target cosyvoice-cli --parallel 4
+if ($LASTEXITCODE) { throw "音色工具编译失败" }
+
+$dir = 'assets/tts/cosy'
+if (Test-Path -LiteralPath "$dir/reference.gguf") { throw "已有音色文件，请先备份或更换输出路径" }
+& .\build\cosy-prompt\bin\Release\cosyvoice-cli.exe --frontend-only `
+    --speech-tokenizer "$dir/frontend-onnx/speech_tokenizer_v3.onnx" `
+    --campplus "$dir/frontend-onnx/campplus.onnx" --prompt-audio "$dir/reference.wav" `
+    --prompt-text "今天的天气很好，我们一起出去走走吧。" --prompt-speech-output "$dir/reference.gguf"
+if ($LASTEXITCODE) { throw "音色提取失败" }
+```
+
+按上例生成的音色对应 `cosyPrompt` 的示例值 `assets/tts/cosy/reference.gguf`。配置好音频设备后，只检查语音可用 `node tools/accept.mjs doctor --config config.local.json`，无需角色资源。预检会核对主模型哈希和 GGUF 文件头，实际加载和发声还需[试听](../README.md#让角色说出第一句话)。
+
 ## 配置与启动
 
-1. 修改 `config.local.json`。设置 `python`、`ttsExecutable`、`ttsModel`、`ttsSha256`、`cosyPrompt` 与 `device`。示例使用 `Cosy3-F16-F32HiFT.gguf` 和 `assets/tts/cosy/reference.gguf`。示例哈希只对应指定版本的公开权重。自行准备兼容的参考 GGUF，不能将 WAV 改名后使用。可用 `Get-FileHash -Algorithm SHA256` 核对模型。
+1. 修改 `config.local.json`，核对 `python`、`ttsExecutable`、`device`，以及[上一步准备的模型和音色](#准备语音权重和参考音色)对应的 `ttsModel`、`ttsSha256` 与 `cosyPrompt`。
 2. 按需填写 `room`、`mentions`、`modelUrl`、`llmUrl` 和 `llmModel`。`llmDialect` 可选 `deepseek` 或 `openai`。Web 弹幕使用房间号与登录凭据。通过本机环境变量或项目根目录的 `.env` 提供凭据，已有环境变量优先。网页端不提供密钥输入框。
 
 ```env

@@ -27,7 +27,11 @@ npm run build
 
 ## 让角色说出第一句话
 
-先按[环境准备](docs/USAGE.zh-CN.md#环境准备)装好 Python 依赖，准备 [CosyVoice3 语音程序](docs/USAGE.zh-CN.md#构建原生语音程序)、GGUF 模型和配套的参考音色文件。只想试听的话，可以先不装 Electron，也不用开 OBS。
+只想试听的话，可以先不装 Electron，也不用开 OBS。按顺序准备好这三样东西。
+
+1. 按[环境准备](docs/USAGE.zh-CN.md#环境准备)安装 Python 和音频依赖。
+2. 按[构建指南](docs/USAGE.zh-CN.md#构建原生语音程序)编译本机的 CosyVoice3 语音程序。
+3. [下载语音权重，制作参考音色](docs/USAGE.zh-CN.md#准备语音权重和参考音色)。这会用到两个不同的 GGUF 文件，一个是语音模型，另一个保存你的参考音色。
 
 第一次配置时，把 [config.example.json](config.example.json) 复制成 `config.local.json`。下面的命令会保留你已经写好的配置。
 
