@@ -20,7 +20,7 @@ MAX_OUTBOUND_FRAME_BYTES = 8192
 
 
 def event_from_command(command, data):
-    # BliveChat v1.10.4 sends compact arrays for text and objects for paid events.
+    # BliveChat v1.10.4 sends compact arrays for text and objects for other events.
     if command == TEXT:
         if not isinstance(data, list) or len(data) < 18 or (len(data) > 18 and data[18]):
             return None
@@ -40,7 +40,11 @@ def event_from_command(command, data):
         'nickname': data.get('authorName'),
     }
     if command == GIFT:
-        return {**common, 'kind': 'gift', 'giftName': data.get('giftName'), 'count': data.get('num')}
+        # BliveChat already separates gold from free coins for authorized rooms.
+        return {
+            **common, 'kind': 'gift', 'giftName': data.get('giftName'), 'count': data.get('num'),
+            'totalCoin': data.get('totalCoin', 0), 'totalFreeCoin': data.get('totalFreeCoin', 0),
+        }
     if command == SUPER_CHAT:
         content = data.get('content')
         return {

@@ -23,6 +23,24 @@ const maxSummaryEventIds = 1024
 const maxSummaryBatchFailures = 3
 const maxRevokedEventIds = 2048
 const viewerData = (e: WorldEvent) => ({ kind: viewerKind(e), nickname: e.nickname, text: e.text })
+
+function selfReportedTrait(text: string): string | null {
+  // Check the whole sentence before splitting clauses or clipping a long question.
+  for (const sentence of text.split(/(?<=[。！？!?；;\r\n])/u)) {
+    if (/[?？]$|[吗呢么]\s*[。！!；;]?\s*$/u.test(sentence)) continue
+    for (const part of sentence.split(/[，,。！!；;：:]/u)) {
+      const clause = part.trim()
+      const report = /^(我叫|我是|我喜欢|我住在|我的职业是)\s*(.{1,20})$/u.exec(clause)
+      if (!report) continue
+      const value = report[2]
+      if (report[1] === '我是' && /^(?:不是|以为|说|真)/u.test(value)) continue
+      if (/是不是|[吗呢谁啥]|什么|怎么|哪[儿里个]|[哪么]$/u.test(value)) continue
+      return clause
+    }
+  }
+  return null
+}
+
 const questionKey = (text: string, kind?: ChatPair['kind']) => {
   const normalized = text.normalize('NFKC')
   const body = kind === 'sc' ? normalized.replace(/^醒目留言(?:\(¥\d+(?:(?:\.\d+)?e\+\d+)?\))?:/u, '') : normalized
@@ -786,11 +804,11 @@ export class ContextManager {
         : { traits: [], lastSeen: now, hitCount: 0 }
     profile.hitCount++
     profile.lastSeen = now
-    const trait = text.match(/(?:我叫|我是|我喜欢|我住在|我的职业是)[^，。！？!?]{1,20}/u)
-    if (profile.hitCount >= 2 && trait !== null) {
-      const text = clip(trait[0], 24)
-      if (!profile.traits.some(previous => previous.text === text)) {
-        profile.traits = [...profile.traits, { text, eventId }].slice(-3)
+    const trait = profile.hitCount >= 2 ? selfReportedTrait(text) : null
+    if (trait !== null) {
+      const clipped = clip(trait, 24)
+      if (!profile.traits.some(previous => previous.text === clipped)) {
+        profile.traits = [...profile.traits, { text: clipped, eventId }].slice(-maxTraitsPerViewer)
       }
     }
     this.profiles.delete(uid)

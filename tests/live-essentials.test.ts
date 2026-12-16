@@ -399,6 +399,24 @@ test('ContentSafetyFilter detects obfuscated variants and holds minimal streamin
   assert.equal(kanaFilter.splitSafePrefix(ka1.hold + 'ﾞ', false).matched, 'ガ')
 })
 
+test('ContentSafetyFilter never joins words across sentence and clause boundaries', () => {
+  const filter = new ContentSafetyFilter(['日本'])
+  for (const boundary of ['。', '.', '！', '？', '!', '?', '，', ',', '；', ';', '\n', '\r\n', '\u2028']) {
+    const left = '祝你生日' + boundary
+    const right = '本来想给你唱首歌的'
+    assert.equal(filter.match(left + right), null)
+    const first = filter.splitSafePrefix('祝你生日', false)
+    const next = filter.splitSafePrefix(first.hold + boundary, false)
+    assert.equal(first.safe + next.safe, left)
+    assert.equal(next.hold, '')
+    assert.deepEqual(filter.splitSafePrefix(next.hold + right, true), { safe: right, hold: '', matched: null })
+  }
+  assert.equal(filter.match('日·本，晚安'), '日本')
+  const first = filter.splitSafePrefix('祝你生日。日\u200b-', false)
+  assert.equal(first.safe, '祝你生日。')
+  assert.equal(filter.splitSafePrefix(first.hold + ' 本', true).matched, '日本')
+})
+
 test('ContentSafetyFilter folds Unicode separators and leftover combining marks across chunk boundaries', () => {
   const filter = new ContentSafetyFilter(['违禁词', 'café', 'ガ', '각'])
   for (const text of ['违#禁@词', '违「禁」・词', '违🫠禁👩‍💻词', '违\u0301禁\u0301词', '违+={禁}$%&词']) {

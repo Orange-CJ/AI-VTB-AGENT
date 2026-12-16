@@ -65,10 +65,13 @@ test('BliveChat validates its own config and keeps open IDs through authenticate
   const common = { open_id: 'opaque-open-id', nickname: '观众' }
   const send = (conn: WebSocket, raw: object) => conn.send(JSON.stringify({ type: 'event', room: config.room, raw }))
   const before = await connect()
-  send(before, { ...common, id: 'm1', kind: 'gift', giftName: '花', count: 2 })
+  send(before, { ...common, id: 'm1', kind: 'gift', giftName: '花', count: 2, totalCoin: 200, totalFreeCoin: 0 })
   const first = (await reading).value!
   assert.equal(first.uid, 'blivechat-open:opaque-open-id')
   assert.equal(priority(first), 3)
+  send(before, { ...common, id: 'free', kind: 'gift', giftName: '花', count: 1, totalCoin: 0, totalFreeCoin: 100 })
+  const free = (await inbox.next()).value!
+  assert.equal(priority(free), 0)
 
   const closed = once(status, 'disconnected', { signal: AbortSignal.timeout(2500) })
   before.close()
@@ -86,12 +89,12 @@ test('BliveChat validates its own config and keeps open IDs through authenticate
   recorded = true
   const { readFile } = await import('node:fs/promises')
   const recordedLines = (await readFile(path, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
-  assert.equal(recordedLines.length, 3)
+  assert.equal(recordedLines.length, 4)
   assert.ok(recordedLines.every(row => row.room === config.room))
-  assert.equal(recordedLines[1].raw.id, 'm-filtered')
+  assert.equal(recordedLines[2].raw.id, 'm-filtered')
   const replay = []
   for await (const event of new ReplayInput(path, 100, { ...config, room: '222' }).events(new AbortController().signal)) replay.push(event)
-  assert.deepEqual(replay, [first, second])
+  assert.deepEqual(replay, [first, free, second])
 })
 
 test('replay isolates live state and keeps the recorded room on SC deletes', async t => {
@@ -239,6 +242,7 @@ test('normalizeWorld falls back to default gift label and Metrics.health include
     config
   )
   assert.equal(event?.text, '送出 礼物 ×2')
+  assert.equal(priority(event!), 0) // Legacy recordings have no evidence of payment.
 
   const metrics = new Metrics()
   assert.equal('danmakuSource' in metrics.health(), false)

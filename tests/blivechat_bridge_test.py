@@ -44,7 +44,8 @@ class BliveChatBridgeTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             event_from_command(GIFT, {'id': 'g-1', 'uid': 'open-2', 'authorName': '观众B', 'giftName': '花', 'num': 3}),
-            {'id': 'g-1', 'open_id': 'open-2', 'nickname': '观众B', 'kind': 'gift', 'giftName': '花', 'count': 3},
+            {'id': 'g-1', 'open_id': 'open-2', 'nickname': '观众B', 'kind': 'gift', 'giftName': '花', 'count': 3,
+             'totalCoin': 0, 'totalFreeCoin': 0},
         )
 
         self.assertEqual(
@@ -65,6 +66,16 @@ class BliveChatBridgeTest(unittest.IsolatedAsyncioTestCase):
             {'kind': 'sc_del', 'ids': ['9988', 'sc-2']},
         )
         self.assertIsNone(event_from_command(DEL_SUPER_CHAT, {'ids': []}))
+
+    def test_gift_keeps_paid_and_free_coin_totals_separate(self):
+        for gold, free in [(1000, 0), (0, 100), (0, 0)]:
+            with self.subTest(gold=gold, free=free):
+                raw = event_from_command(GIFT, {
+                    'id': 'g', 'uid': 'open', 'authorName': '观众', 'giftName': '花', 'num': 1,
+                    'totalCoin': gold, 'totalFreeCoin': free,
+                })
+                self.assertEqual(raw['totalCoin'], gold)
+                self.assertEqual(raw['totalFreeCoin'], free)
 
     async def test_forward_keeps_room_open_and_drops_oversized_events(self):
         room = {'roomKey': {'type': AUTH_CODE_ROOM}, 'roomId': '42'}

@@ -201,6 +201,12 @@ TTS worker 按 `LIVE2D_CUDA_BIN` 环境变量、`cudaBin` 配置项、项目内 
    $bridge = .\tools\install-blivechat-bridge.ps1 -BliveChatRoot '.\dependencies\blivechat' -Room $room
    ```
 
+   已安装旧桥时，先关闭 BliveChat，用下面的命令更新脚本并保留原配置。旧桥和旧录制缺少金额字段，礼物会按免费处理。
+
+   ```powershell
+   $bridge = .\tools\install-blivechat-bridge.ps1 -BliveChatRoot '.\dependencies\blivechat' -UpdateScript
+   ```
+
 2. 启动该 BliveChat。在本地界面选主播身份码、开启服务端转发，使用与内核配置相同的房间。身份码只填在 BliveChat。安装命令返回桥配置的路径，凭据保存在 BliveChat 的插件目录。
 
 3. 在候选目录启动内核。候选配置使用独立内核端口，桥接端口默认 `19451`。`启动桌面.cmd` 同样支持透传 `--danmaku-source` 与 `--blivechat-config`。
@@ -221,7 +227,7 @@ TTS worker 按 `LIVE2D_CUDA_BIN` 环境变量、`cudaBin` 配置项、项目内 
 
 5. **控制台热切换与一键启停**：在 `config.local.json` 配置 `blivechatConfig` 后，可在操作员控制台「路由 → 弹幕输入源」直接热切换 `Web 直连` 与 `BliveChat 身份码`，切换结果会保存至 `runtime/settings.json`（显式命令行 `--danmaku-source` 优先级更高）。若同时配置 `blivechatExecutable` 与 `blivechatPort`（默认 `12450`，或将桥接配置放在原生宿主插件目录以便自动推导 `blivechat.exe`），控制台还会提供「启动 BliveChat / 停止 BliveChat / 打开 BliveChat 页面」按钮；由内核拉起的受管 BliveChat 进程树会在内核退出时自动一并终止。
 
-BliveChat 的三类消息共用现有窗口、回复优先级和抢占限频。`open_id` 保留在独立的观众标识空间，`--record` 写入的 BliveChat 消息可用现有 `--input` 回放。实际礼物和舰长都要验到回复前队列与声卡播放，再决定切生产。
+BliveChat 与 Web 直连共用聚合窗口、回复优先级和抢占限频。只有金瓜子金额大于零的礼物进入付费队列。免费礼物使用普通弹幕的名额和有效期，排在提问之后，不计入付费结算。`open_id` 保留在独立的观众标识空间，`--record` 写入的 BliveChat 消息可用现有 `--input` 回放。实际礼物和舰长都要验到回复前队列与声卡播放，再决定切生产。
 
 ---
 

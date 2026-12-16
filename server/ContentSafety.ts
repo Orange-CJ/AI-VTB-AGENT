@@ -1,4 +1,6 @@
-const SEPARATOR_PATTERN = /[\p{P}\p{S}\p{Cc}\p{Cf}\s]+/gu
+const HARD_BOUNDARY = /[。｡.．！？!?，,、；;：:\r\n\u2028\u2029]/u
+// Fold inline spacing, dashes, quotes, brackets, emoji and common obfuscation symbols only.
+const SEPARATOR_PATTERN = /[\p{Cf}\p{Zs}\t\v\f\p{Pd}\p{Pc}\p{Pi}\p{Pf}\p{Ps}\p{Pe}\p{Sk}\p{Extended_Pictographic}·•・#@%&$+=*'"\/\\|~]+/gu
 const MARK_PATTERN = /\p{M}+/gu
 
 export function compactForSafety(text: string): string {
@@ -61,10 +63,16 @@ export class ContentSafetyFilter {
 
   match(text: string): string | null {
     if (!this.active || !text) return null
-    const compacted = compactForSafety(text)
-    if (!compacted) return null
-    for (const pattern of this.patterns) {
-      if (compacted.includes(pattern)) return pattern
+    return this.matchSegments(text.split(HARD_BOUNDARY))
+  }
+
+  private matchSegments(segments: string[]): string | null {
+    for (const segment of segments) {
+      if (!segment) continue
+      const compacted = compactForSafety(segment)
+      for (const pattern of this.patterns) {
+        if (compacted.includes(pattern)) return pattern
+      }
     }
     return null
   }
@@ -73,15 +81,18 @@ export class ContentSafetyFilter {
     text: string,
     flush: boolean
   ): { safe: string; hold: string; matched: string | null } {
-    const matched = this.match(text)
+    if (!this.active || !text) return { safe: text, hold: '', matched: null }
+    const segments = text.split(HARD_BOUNDARY)
+    const matched = this.matchSegments(segments)
     if (matched !== null) return { safe: '', hold: '', matched }
-    if (!this.active || flush || !text) {
-      return { safe: text, hold: '', matched: null }
-    }
+    // Future chunks can only extend the final segment. Release all completed ones verbatim.
+    const hold = flush ? '' : this.holdSuffix(segments.at(-1)!)
+    return { safe: text.slice(0, text.length - hold.length), hold, matched: null }
+  }
+
+  private holdSuffix(text: string): string {
     const fullCompacted = compactForSafety(text)
-    if (Array.from(fullCompacted).length < this.maxPatternLen) {
-      return { safe: '', hold: text, matched: null }
-    }
+    if (Array.from(fullCompacted).length < this.maxPatternLen) return text
     const chars = Array.from(text)
     let tailIdx = 0
     for (let i = chars.length - 1; i >= 1; i--) {
@@ -90,22 +101,12 @@ export class ContentSafetyFilter {
         break
       }
     }
-    if (tailIdx === 0) {
-      return { safe: '', hold: text, matched: null }
-    }
+    if (tailIdx === 0) return text
     const neededImmutable = this.maxPatternLen - 1
-    if (neededImmutable === 0) {
-      return {
-        safe: chars.slice(0, tailIdx).join(''),
-        hold: chars.slice(tailIdx).join(''),
-        matched: null,
-      }
-    }
+    if (neededImmutable === 0) return chars.slice(tailIdx).join('')
     const openTailCompacted = compactForSafety(chars.slice(tailIdx).join(''))
     const beforeTailCompacted = compactForSafety(chars.slice(0, tailIdx).join(''))
-    if (Array.from(beforeTailCompacted).length < neededImmutable) {
-      return { safe: '', hold: text, matched: null }
-    }
+    if (Array.from(beforeTailCompacted).length < neededImmutable) return text
     let splitAt = 0
     for (let i = tailIdx - 1; i >= 1; i--) {
       if (!isBoundary(chars, i, fullCompacted)) continue
@@ -118,10 +119,6 @@ export class ContentSafetyFilter {
         break
       }
     }
-    return {
-      safe: chars.slice(0, splitAt).join(''),
-      hold: chars.slice(splitAt).join(''),
-      matched: null,
-    }
+    return chars.slice(splitAt).join('')
   }
 }

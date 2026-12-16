@@ -117,7 +117,8 @@ export interface WorldEvent {
   id: string
   ts: number
   intensity: number // Unix ms；[0,1]
-  tags: readonly ('chat' | 'mention' | 'keyword' | 'gift' | 'guard' | 'sc')[]
+  /** Only a verified paid gift gets 'gift'. Free or unpriced gifts use 'free_gift'. */
+  tags: readonly ('chat' | 'mention' | 'keyword' | 'gift' | 'free_gift' | 'guard' | 'sc')[]
   uid: string | null
   nickname: string
   text: string

@@ -3,11 +3,15 @@ import { budgetMs, initial } from '../contracts/index'
 import type { WorldEvent } from '../contracts/index'
 import type { Metrics } from './Metrics'
 import { normalizeEventId } from './types'
+const tagPriority = { chat: 0, free_gift: 0, keyword: 1, mention: 2, gift: 3, guard: 4, sc: 5 }
 export const priority = (event: WorldEvent): number =>
-  event.tags.reduce(
-    (rank, tag) => Math.max(rank, ['chat', 'keyword', 'mention', 'gift', 'guard', 'sc'].indexOf(tag)),
-    0
-  )
+  event.tags.reduce((rank, tag) => Math.max(rank, tagPriority[tag]), 0)
+
+export const recentViewerRank = -1
+// Free gifts use chat TTL and cooldowns, but never replace a chat, even a recent viewer's.
+export const selectionRank = (event: WorldEvent, rank = priority(event)): number =>
+  event.tags.includes('free_gift') ? recentViewerRank - 1 : rank
+
 const GIFT_TEXT_PATTERN = /^送出 (.+) ×(\d+)$/u
 
 export function mergeGiftEvent(prev: WorldEvent, next: WorldEvent): WorldEvent | null {
@@ -159,7 +163,7 @@ export class Window {
         if (priority(slot[0]) >= 3) continue
         const previous = slot.findIndex(x => x.uid === event.uid)
         if (previous === -1) continue
-        if (priority(slot[previous]) > eventPrio) {
+        if (selectionRank(slot[previous]) > selectionRank(event, eventPrio)) {
           this.metrics.count('window.compressed')
           return
         }
@@ -183,7 +187,7 @@ export class Window {
     }
     if (same) {
       same.unshift(event)
-      same.sort((a, b) => priority(b) - priority(a))
+      same.sort((a, b) => selectionRank(b) - selectionRank(a))
       if (same.length > initial.windowSize) same.pop()
       this.metrics.count('window.compressed')
       return
@@ -247,13 +251,13 @@ export class Window {
     return true
   }
   private effectivePriority(event: WorldEvent, now: number): number {
-    const base = priority(event)
+    const base = selectionRank(event)
     if (
       base === 0 &&
       event.uid !== null &&
       now - (this.replied.get(event.uid) ?? -Infinity) < initial.dedupMs
     ) {
-      return -1
+      return recentViewerRank
     }
     return base
   }

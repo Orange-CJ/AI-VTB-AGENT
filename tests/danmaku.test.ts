@@ -244,6 +244,84 @@ test('TurnCoordinator drops queued same-viewer turn after markReplied and protec
   win.close()
 })
 
+function webGift(id: string, uid: string, coins: object, giftName = '辣条') {
+  return normalizeWorld({
+    cmd: 'SEND_GIFT', data: { tid: id, uid, uname: '观众', giftName, num: 1, ...coins },
+  }, 1, 'bilibili', '123', makeDummyConfig())!
+}
+
+test('only positive gold gifts receive paid priority and settlement on either input', () => {
+  const bridgeGift = (coins: object) => normalizeWorld({
+    kind: 'gift', id: 'g', open_id: 'viewer', nickname: '观众', giftName: '小心心', count: 1, ...coins,
+  }, 1, 'blivechat-open', '123', makeDummyConfig())!
+  const queue = new ReplyQueue(new Metrics())
+  for (const gift of [
+    webGift('silver', '1', { coin_type: 'silver', total_coin: 100 }),
+    webGift('unknown', '1', { total_coin: 100 }),
+    webGift('missing', '1', { coin_type: 'gold' }),
+    webGift('keyword', '1', {}, '@主播请问'),
+    bridgeGift({ totalFreeCoin: 100, totalCoin: 0 }), bridgeGift({}),
+    ...[0, -1, Infinity, '100', true].flatMap(amount => [
+      webGift('bad', '1', { coin_type: 'gold', total_coin: amount }), bridgeGift({ totalCoin: amount }),
+    ]),
+  ]) {
+    assert.equal(priority(gift), 0)
+    queue.settle(gift, 'replied')
+  }
+  assert.deepEqual(queue.snapshot(null, false).recentPaid, [])
+  for (const gift of [
+    webGift('gold', '1', { coin_type: 'gold', total_coin: 100 }), bridgeGift({ totalCoin: 100, totalFreeCoin: 0 }),
+  ]) {
+    assert.equal(priority(gift), 3)
+    queue.settle(gift, 'replied')
+  }
+  assert.deepEqual(queue.snapshot(null, false).recentPaid.map(item => item.kind), ['gift', 'gift'])
+})
+
+test('free gift bursts cannot displace questions within a window or across queued windows', () => {
+  const metrics = new Metrics()
+  const queue = new ReplyQueue(metrics)
+  const win = new Window(metrics, d => queue.enqueue(d), () => false)
+  const free = (i: number, uid = String(i + 100)) =>
+    webGift('free-' + i, uid, { coin_type: 'silver', total_coin: 100 }, '小心心' + i)
+  const question = makeEvent({ uid: '42', text: '明天几点开播？' })
+  win.accept(free(0))
+  win.accept(question)
+  win.accept(free(1, '42'))
+  win.flush()
+  assert.equal(queue.head?.selected.id, question.id)
+  for (let i = 2; i < replyLimits.pending + 5; i++) {
+    win.accept(free(i, i === 2 ? '42' : undefined))
+    win.flush()
+  }
+  assert.equal(queue.head?.selected.id, question.id)
+  assert.equal(queue.count, replyLimits.chats)
+  const waiting = queue.snapshot(null, false).waiting
+  assert.equal(waiting[0].kind, 'chat')
+  assert.ok(waiting.slice(1).every(item => item.kind === 'gift'))
+  queue.clear('operator')
+  assert.deepEqual(queue.snapshot(null, false).recentPaid, [])
+  win.close()
+})
+
+test('free gifts expire as chat and never count towards a paid combo from the same viewer', () => {
+  const queue = new ReplyQueue(new Metrics())
+  const free = webGift('free', '42', { coin_type: 'silver', total_coin: 100 })
+  const paid = webGift('paid', '42', { coin_type: 'gold', total_coin: 100 })
+  const enqueue = (selected: WorldEvent) =>
+    queue.enqueue({ id: selected.id, selected, priority: priority(selected), arrived: 10, others: [] })
+  assert.ok(enqueue(free))
+  assert.equal(queue.nextExpiry, 10 + replyLimits.chatMs)
+  assert.ok(enqueue(paid))
+  enqueue(webGift('next', '42', { coin_type: 'silver', total_coin: 100 }))
+  queue.expire(10 + replyLimits.chatMs)
+  assert.equal(queue.count, 1)
+  assert.equal(queue.head?.selected.text, '送出 辣条 ×1')
+  assert.equal(queue.nextExpiry, 10 + replyLimits.paidMs)
+  queue.clear('operator')
+  assert.deepEqual(queue.snapshot(null, false).recentPaid.map(item => item.outcome), ['cancelled'])
+})
+
 test('gift combos retain their FIFO position and take the latest peer window and expiry', () => {
   const queue = new ReplyQueue(new Metrics())
   const gift = (id: string, uid: string, arrived: number) => ({
