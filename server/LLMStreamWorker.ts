@@ -4,6 +4,7 @@ import { finished } from 'node:stream/promises'
 import { emotionTags, llmUrl, modelId, normalizeChunk, timing } from '../contracts/index'
 import type { Settings, StreamEvent, Usage } from '../contracts/index'
 import { chatRequest } from './ChatCompletions'
+import { anthropicRequest, AnthropicStream } from './AnthropicStream'
 import { responsesRequest, ResponsesStream } from './ResponsesStream'
 import { check, nativeJson, record, type NativeContext, type NativeHistory } from './NativeStream'
 import { chatProfile, llmToolsEnabled, type LlmEndpoint } from './LlmEndpoint'
@@ -355,10 +356,14 @@ export class LLMStreamWorker implements StreamEngine {
         onUsage: policy.kind === 'turn' ? this.endpoint.onProviderUsage : undefined,
       }
       const { dialect } = this.endpoint
-      const auth = { Authorization: `Bearer ${this.key}` }
-      const native = dialect === 'responses' ? new ResponsesStream(ctx) : undefined
-      const body = native ? responsesRequest(this.endpoint, this.settings, messages, ctx) :
-        chatRequest(this.endpoint, this.settings, messages, round?.tools)
+      const auth: Record<string, string> = dialect === 'anthropic'
+        ? { 'x-api-key': this.key, 'anthropic-version': '2026-10-21' }
+        : { Authorization: `Bearer ${this.key}` }
+      const native = dialect === 'anthropic' ? new AnthropicStream(ctx) :
+        dialect === 'responses' ? new ResponsesStream(ctx) : undefined
+      const body = dialect === 'anthropic' ? anthropicRequest(this.endpoint, this.settings, messages, ctx) :
+        dialect === 'responses' ? responsesRequest(this.endpoint, this.settings, messages, ctx) :
+          chatRequest(this.endpoint, this.settings, messages, round?.tools)
       const response = await requestCompletion(this.endpoint.url, auth, body, this.signal, this.trace, this.endpoint.budget)
       const status = response.statusCode
       if (status === undefined) throw new Error('HTTP response status missing')

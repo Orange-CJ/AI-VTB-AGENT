@@ -65,9 +65,9 @@ export interface Config {
   keywords: string[]
   llmUrl: string
   llmModel: string
-  llmDialect?: 'deepseek' | 'openai' | 'responses'
+  llmDialect?: 'deepseek' | 'openai' | 'responses' | 'anthropic'
   llmProfile?: ChatProfile
-  llmKeyEnv?: 'DEEPSEEK_API_KEY' | 'LLM_API_KEY' | 'GEMINI_API_KEY' | 'OPENAI_API_KEY'
+  llmKeyEnv?: 'DEEPSEEK_API_KEY' | 'LLM_API_KEY' | 'GEMINI_API_KEY' | 'OPENAI_API_KEY' | 'ANTHROPIC_API_KEY'
   ttsExecutable: string
   ttsModel: string
   ttsSha256: string
@@ -197,15 +197,15 @@ export async function loadConfig(localPath?: string, portOverride?: number): Pro
   c.llmUrl ??= configDefaults.llmUrl
   c.llmModel ??= configDefaults.llmModel
   if (c.llmDialect !== 'deepseek' && c.llmDialect !== 'openai' &&
-      c.llmDialect !== 'responses')
+      c.llmDialect !== 'responses' && c.llmDialect !== 'anthropic')
     throw new Error('config.llmDialect invalid')
-  if ((c.llmDialect === 'responses') && (!local.llmUrl || !local.llmModel))
+  if ((c.llmDialect === 'responses' || c.llmDialect === 'anthropic') && (!local.llmUrl || !local.llmModel))
     throw new Error('native LLM protocols require explicit llmUrl and llmModel')
   if (c.llmProfile !== undefined && (c.llmDialect !== 'openai' ||
       !['generic', 'minimal', 'hydrogen', 'luna'].includes(c.llmProfile)))
     throw new Error('config.llmProfile requires openai and a supported profile')
   if (c.llmKeyEnv !== undefined &&
-      !['DEEPSEEK_API_KEY', 'LLM_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY'].includes(c.llmKeyEnv))
+      !['DEEPSEEK_API_KEY', 'LLM_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY'].includes(c.llmKeyEnv))
     throw new Error('config.llmKeyEnv invalid')
   if (!local.llmUrl && llmKeyEnv(c) !== 'DEEPSEEK_API_KEY')
     throw new Error('config.llmUrl required to avoid sending a provider key to the default DeepSeek endpoint')

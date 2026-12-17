@@ -299,13 +299,22 @@ test('Chat profiles preserve generic defaults and translate disabled thinking fo
   assert.ok(bodies.every(b => !('thinking' in b)))
 })
 
-test('native tools reject a truncated terminal, replaced final arguments', async t => {
+test('native tools reject a truncated terminal, replaced final arguments and unsigned thinking', async t => {
   const frame = (data: object) => 'data: ' + JSON.stringify(data) + '\n\n'
   const call = { type: 'function_call', id: 'i', call_id: 'c', name: 'lookup', arguments: '{}' }
   const done = frame({ type: 'response.completed', response: { status: 'completed', output: [call] } })
   const empty = frame({ type: 'response.function_call_arguments.done', item_id: 'i', output_index: 0, arguments: '' })
+  const unsigned = [
+    { type: 'message_start', message: {} },
+    { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: ' ' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'c', name: 'lookup', input: {} } },
+    { type: 'content_block_stop', index: 1 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+    { type: 'message_stop' },
+  ].map(frame).join('')
   let calls = 0
-  for (const [dialect, data] of [['responses', done.trimEnd()], ['responses', empty + done]] as const) {
+  for (const [dialect, data] of [['responses', done.trimEnd()], ['responses', empty + done], ['anthropic', unsigned]] as const) {
     const port = await loopback(t, (req, res) => { req.resume(); res.end(data) })
     const worker = new LLMStreamWorker('fixture', baseSettings, AbortSignal.timeout(3000),
       { url: 'http://127.0.0.1:' + port, model: 'fixture', dialect }, undefined,
