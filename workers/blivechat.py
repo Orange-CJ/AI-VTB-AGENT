@@ -163,6 +163,6 @@ async def relay(config):
 
 
 if __name__ == '__main__':
-    config = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+    config = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8-sig'))
     print(f'Started isolated bridge PID {os.getpid()}', flush=True)
     asyncio.run(relay(config))

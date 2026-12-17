@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { WebSocketServer, type RawData } from 'ws'
 import type { WorldEvent } from '../contracts/index'
 import type { Config } from './config'
-import { defaultBlivechatPort } from './config-source.mjs'
+import { defaultBlivechatPort, parseConfigJson } from './config-source.mjs'
 import { normalizeRevocations, normalizeWorld, type Recorder } from './DanmakuClient'
 import type { Metrics } from './Metrics'
 import { blivechatSource, Channel } from './types'
@@ -44,7 +44,7 @@ export async function loadBliveChatBridgeConfig(
 ): Promise<BliveChatBridgeConfig> {
   const body = await readFile(path, 'utf8')
   let decoded: unknown
-  try { decoded = JSON.parse(body) } catch { throw new Error('Invalid JSON in BliveChat bridge config') }
+  try { decoded = parseConfigJson(body) } catch { throw new Error('Invalid JSON in BliveChat bridge config') }
   return parseBliveChatBridgeConfig(decoded, room, kernelPort, blivechatPort)
 }
 

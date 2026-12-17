@@ -110,6 +110,8 @@ if ($LASTEXITCODE) { throw "音色提取失败" }
 
 ## 配置与启动
 
+主配置、BliveChat 桥接配置和 `.env` 请保存为 UTF-8，带或不带 BOM 均可。
+
 1. 修改 `config.local.json`，核对 `python`、`ttsExecutable`、`device`，以及[上一步准备的模型和音色](#准备语音权重和参考音色)对应的 `ttsModel`、`ttsSha256` 与 `cosyPrompt`。
 2. 按需填写 `room`、`mentions`、`modelUrl`、`llmUrl` 和 `llmModel`。`llmDialect` 可选 `deepseek` 或 `openai`。Web 弹幕使用房间号与登录凭据。通过本机环境变量或项目根目录的 `.env` 提供凭据，已有环境变量优先。网页端不提供密钥输入框。
 

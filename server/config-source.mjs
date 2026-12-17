@@ -97,6 +97,11 @@ export function resolveBlivechatPort(value, kernelPort) {
   return port
 }
 
+/** @param {string} text */
+export function parseConfigJson(text) {
+  return JSON.parse(text.replace(/^\uFEFF/u, ''))
+}
+
 /** @returns {Promise<Record<string, unknown> & { port: number }>} */
 export async function readConfigSource(path = defaultConfigPath) {
   let text
@@ -106,7 +111,7 @@ export async function readConfigSource(path = defaultConfigPath) {
     if (error.code === 'ENOENT' && path === defaultConfigPath) return { port: defaultPort }
     throw error
   }
-  const data = JSON.parse(text)
+  const data = parseConfigJson(text)
   if (data === null || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error('config must be a JSON object')
   }

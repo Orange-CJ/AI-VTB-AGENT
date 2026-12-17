@@ -193,9 +193,11 @@ test('M15/M26 preparation validates references before publishing and round-trips
   assert.equal(await readFile(cfg, 'utf8'), '{"port":1234}')
   await assert.rejects(stat(join(rootDir, 'web/public')), { code: 'ENOENT' })
   await writeFile(model, JSON.stringify({ Version: 3, FileReferences: refs }))
+  await writeFile(cfg, '\uFEFF{"port":1234}')
   const manifest = await prepare()
   assert.equal(manifest.model, '/models/avatar/model%231%25.model3.json')
-  const { modelUrl } = JSON.parse(await readFile(cfg, 'utf8'))
+  const { modelUrl, port } = JSON.parse(await readFile(cfg, 'utf8'))
+  assert.equal(port, 1234)
   assert.equal(modelUrl, manifest.model)
   assert.deepEqual(await validateModelAssets(modelUrl, [join(rootDir, 'web/public')]), { ok: true })
 

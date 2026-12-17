@@ -23,7 +23,7 @@ test('loadDotEnv loads unset keys from .env without overriding existing process.
   try {
     await writeFile(
       envFile,
-      `# comment\n${keyNew}="loaded-value"\n${keyExisting}=should-not-override\n${keyQuote}='\n${keyEmpty}=''\n`,
+      `\uFEFF${keyNew}="loaded-value"\n# comment\n${keyExisting}=should-not-override\n${keyQuote}='\n${keyEmpty}=''\n`,
       'utf8'
     )
     await loadDotEnv(envFile)

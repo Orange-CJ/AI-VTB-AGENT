@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util'
 import vm from 'node:vm'
 import { decodeModelPath, MAX_MODEL_JSON_BYTES, parseModelReferences, relativeAsset } from '../contracts/modelAssets.mjs'
 import { MAX_EMOTION_CONFIG_BYTES, parseEmotionConfig } from '../contracts/emotions-core.mjs'
-import { parseOptions } from '../server/config-source.mjs'
+import { parseConfigJson, parseOptions } from '../server/config-source.mjs'
 
 export const EXTENDED_SIGNATURE_PARAMS = /** @type {const} */ ([
   'ParamBlush',
@@ -718,7 +718,7 @@ async function prepareInputs(rootDir, options) {
     let localConfig = {}
     const configLocalPath = join(rootDir, 'config.local.json')
     try {
-      localConfig = JSON.parse(await readFile(configLocalPath, 'utf8'))
+      localConfig = parseConfigJson(await readFile(configLocalPath, 'utf8'))
       if (localConfig === null || typeof localConfig !== 'object' || Array.isArray(localConfig)) {
         throw new Error('config.local.json 必须是 JSON 对象')
       }

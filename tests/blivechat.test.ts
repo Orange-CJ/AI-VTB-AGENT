@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import WebSocket from 'ws'
-import { BliveChatInput, parseBliveChatBridgeConfig } from '../server/BliveChatInput'
+import { BliveChatInput, loadBliveChatBridgeConfig, parseBliveChatBridgeConfig } from '../server/BliveChatInput'
 import { BliveChatHostManager, resolveBliveChatExecutable } from '../server/BliveChatHostManager'
 import { ContextManager } from '../server/ContextManager'
 import { resolveRuntimeDirectory } from '../server/config'
@@ -25,7 +25,10 @@ test('BliveChat validates its own config and keeps open IDs through authenticate
   const path = join(directory, 'bridge.jsonl')
   const config = makeDummyConfig({ room: '123456' })
   const token = 'a'.repeat(64)
-  const bridge = parseBliveChatBridgeConfig({ room: config.room, port: 19451, token }, config.room, config.port)
+  const bridgePath = join(directory, 'bridge.json')
+  await writeFile(bridgePath, '\uFEFF' + JSON.stringify({ room: config.room, port: 19451, token }))
+  const bridge = await loadBliveChatBridgeConfig(bridgePath, config.room, config.port)
+  assert.deepEqual(bridge, { room: config.room, port: 19451, token })
   assert.throws(() => parseBliveChatBridgeConfig({ ...bridge, room: '123457' }, config.room, config.port), /room/)
   assert.throws(() => parseBliveChatBridgeConfig({ ...bridge, port: config.port }, config.room, config.port), /separate/)
   assert.throws(() => parseBliveChatBridgeConfig({ ...bridge, port: 12450 }, config.room, config.port), /separate/)
