@@ -1,6 +1,6 @@
 const HARD_BOUNDARY = /[。｡.．！？!?，,、；;：:\r\n\u2028\u2029]/u
-// Fold inline spacing, dashes, quotes, brackets, emoji and common obfuscation symbols only.
-const SEPARATOR_PATTERN = /[\p{Cf}\p{Zs}\t\v\f\p{Pd}\p{Pc}\p{Pi}\p{Pf}\p{Ps}\p{Pe}\p{Sk}\p{Extended_Pictographic}·•・#@%&$+=*'"\/\\|~]+/gu
+// Keep clause boundaries literal on both sides of the match. Fold other separators as before.
+const SEPARATOR_PATTERN = new RegExp(String.raw`(?:(?!${HARD_BOUNDARY.source})[\p{P}\p{S}\p{Cc}\p{Cf}\s])+`, 'gu')
 const MARK_PATTERN = /\p{M}+/gu
 
 export function compactForSafety(text: string): string {
@@ -43,6 +43,7 @@ function isBoundary(chars: readonly string[], idx: number, fullCompacted: string
  */
 export class ContentSafetyFilter {
   private readonly patterns: readonly string[]
+  private readonly literalBoundaries = new Set<string>()
   private readonly maxPatternLen: number
   readonly active: boolean
 
@@ -53,6 +54,7 @@ export class ContentSafetyFilter {
       const normalized = compactForSafety(word)
       if (!normalized || unique.has(normalized)) continue
       unique.add(normalized)
+      for (const ch of normalized) if (HARD_BOUNDARY.test(ch)) this.literalBoundaries.add(ch)
       const len = Array.from(normalized).length
       if (len > maxLen) maxLen = len
     }
@@ -63,18 +65,8 @@ export class ContentSafetyFilter {
 
   match(text: string): string | null {
     if (!this.active || !text) return null
-    return this.matchSegments(text.split(HARD_BOUNDARY))
-  }
-
-  private matchSegments(segments: string[]): string | null {
-    for (const segment of segments) {
-      if (!segment) continue
-      const compacted = compactForSafety(segment)
-      for (const pattern of this.patterns) {
-        if (compacted.includes(pattern)) return pattern
-      }
-    }
-    return null
+    const compacted = compactForSafety(text)
+    return this.patterns.find(pattern => compacted.includes(pattern)) ?? null
   }
 
   splitSafePrefix(
@@ -82,15 +74,20 @@ export class ContentSafetyFilter {
     flush: boolean
   ): { safe: string; hold: string; matched: string | null } {
     if (!this.active || !text) return { safe: text, hold: '', matched: null }
-    const segments = text.split(HARD_BOUNDARY)
-    const matched = this.matchSegments(segments)
+    const matched = this.match(text)
     if (matched !== null) return { safe: '', hold: '', matched }
-    // Future chunks can only extend the final segment. Release all completed ones verbatim.
-    const hold = flush ? '' : this.holdSuffix(segments.at(-1)!)
+    const hold = flush ? '' : this.holdSuffix(text)
     return { safe: text.slice(0, text.length - hold.length), hold, matched: null }
   }
 
   private holdSuffix(text: string): string {
+    // Only release through a boundary that cannot be part of a configured word.
+    for (let i = text.length - 1; i >= 0; i--) {
+      if (HARD_BOUNDARY.test(text[i]) && !this.literalBoundaries.has(text[i].normalize('NFKC'))) {
+        text = text.slice(i + 1)
+        break
+      }
+    }
     const fullCompacted = compactForSafety(text)
     if (Array.from(fullCompacted).length < this.maxPatternLen) return text
     const chars = Array.from(text)
