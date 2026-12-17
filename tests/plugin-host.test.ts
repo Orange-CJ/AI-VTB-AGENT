@@ -441,6 +441,19 @@ test('Windows plugins never launch unsupervised when Python is missing', { skip:
   assert.match(snapshot.errors[0], /Python/)
   assert.doesNotMatch(snapshot.errors[0], /missing-supervisor/)
   assert.equal(metrics.counters.get('plugin.supervisor.failed'), 1)
+  const runtime = await tempDir(t)
+  const wiki = await PluginHost.load(undefined, runtime, {
+    python, count: name => metrics.count(name), onChat: () => assert.fail(),
+    getStagePlayback: () => [], isAudioReady: () => false,
+  })
+  t.after(() => wiki.close())
+  wiki.start()
+  assert.equal(metrics.counters.get('plugin.supervisor.failed'), 1)
+  await assert.rejects(wiki.control('meme-wiki', 'enable'), /Python/)
+  assert.equal(metrics.counters.get('plugin.supervisor.failed'), 2)
+  assert.equal(wiki.status().plugins[0].enabled, false)
+  assert.equal(wiki.status().plugins[0].pid, null)
+  assert.deepEqual(await readdir(runtime), [])
 })
 
 test('Windows plugin jobs retire detached helpers on restart, disable, crash, stop and close',
@@ -500,6 +513,87 @@ test('stop cancels an automatic retry and retains the last error in the event li
   assert.match(host.status().plugins[0].events[1].message, /exit=1/)
 })
 
+test('built-in wiki opts in per runtime and retires old tools without waking stopped workers', async t => {
+  const runtime = await tempDir(t)
+  const load = async (path?: string) => {
+    const host = await PluginHost.load(path, runtime, {
+      onChat: () => assert.fail(), getStagePlayback: () => [], isAudioReady: () => false, count() {},
+    })
+    t.after(() => host.close())
+    host.start()
+    return host
+  }
+  const id = 'meme-wiki'
+  const host = await load()
+  const status = () => host.status().plugins[0]
+  assert.equal(status().builtin, true)
+  assert.equal(status().enabled, false)
+  assert.equal(status().pid, null)
+  assert.deepEqual(status().granted, ['context.provide', 'admin.provide'])
+  assert.deepEqual(await readdir(runtime), [])
+  const event = makeEvent({ text: '为什么行波管很难过' })
+  const signal = new AbortController().signal
+  await host.control(id, 'enable')
+  await until(() => status().state === 'ready')
+  assert.match((await host.references(event, signal))![0], /Traveling-Wave Tube/)
+  assert.deepEqual(host.modelTools(), [])
+  await host.control(id, 'disableContext')
+  await until(() => status().state === 'ready')
+  assert.equal(await host.references(event, signal), undefined)
+  assert.equal((await host.adminCall(id, 'list', {})).status, 'ok')
+  await host.control(id, 'enableTools')
+  await until(() => status().state === 'ready')
+  const [lookup] = host.modelTools()
+  assert.match((await lookup.invoke({ query: '行波管' }, signal))!, /Traveling-Wave Tube/)
+  await host.control(id, 'disableTools')
+  await until(() => status().state === 'ready')
+  assert.equal(await lookup.invoke({ query: '行波管' }, signal), null)
+  assert.deepEqual(host.modelTools(), [])
+  await host.control(id, 'stop')
+  await host.control(id, 'enableTools')
+  assert.equal(status().pid, null)
+  await host.close()
+  const restored = await load()
+  await until(() => restored.status().plugins[0].state === 'ready')
+  assert.equal(await restored.references(event, signal), undefined)
+  assert.equal(restored.modelTools().length, 2)
+  await restored.control(id, 'disable')
+  await restored.close()
+  const custom = await load(join('plugins', id, 'plugins.json'))
+  assert.equal(custom.status().plugins[0].builtin, undefined)
+  assert.equal(custom.status().plugins[0].enabled, true)
+  assert.equal(await custom.control(id, 'enableTools'), 'forbidden')
+  assert.equal(custom.status().plugins[0].tools, undefined)
+  await custom.close()
+  const disabled = await load()
+  assert.equal(disabled.status().plugins[0].pid, null)
+  assert.equal(disabled.status().plugins[0].enabled, false)
+})
+
+test('built-in preferences fail closed and never commit a failed grant change', async t => {
+  const runtime = await tempDir(t)
+  const file = join(runtime, 'plugins-builtin.json')
+  const load = () => PluginHost.load(undefined, runtime, {
+    onChat: () => assert.fail(), getStagePlayback: () => [], isAudioReady: () => false, count() {},
+  })
+  const host = await load()
+  t.after(() => host.close())
+  await host.control('meme-wiki', 'disableContext')
+  assert.equal(host.status().plugins[0].pid, null)
+  await rm(file)
+  await mkdir(file)
+  await assert.rejects(host.control('meme-wiki', 'enableTools'))
+  assert.deepEqual(host.status().plugins[0].granted, ['admin.provide'])
+  assert.equal(host.status().busy, null)
+  await rm(file, { recursive: true })
+  await writeFile(file, JSON.stringify({ enabled: true, context: true, tools: 'false' }))
+  const corrupt = await load()
+  t.after(() => corrupt.close())
+  corrupt.start()
+  assert.deepEqual(corrupt.status().plugins, [])
+  assert.match(corrupt.status().errors[0], /plugins-builtin.json/)
+})
+
 test('plugin endpoint accepts only authenticated allowlisted actions and returns no executable paths', async t => {
   const { host, configPath } = await hostFixture(t, ['stage.read'], [sendReady])
   const server = new StandaloneWSServer({
@@ -518,6 +612,7 @@ test('plugin endpoint accepts only authenticated allowlisted actions and returns
   assert.equal((await fetch(url, { method: 'POST', body: JSON.stringify(cmd) })).status, 403)
   assert.equal((await post({ ...cmd, entry: configPath })).status, 400)
   assert.equal((await post({ ...cmd, action: 'install' })).status, 400)
+  assert.equal((await post({ ...cmd, action: 'enableTools' })).status, 403)
   assert.equal((await post({ ...cmd, id: 'unknown' })).status, 404)
   assert.equal((await post('x'.repeat(513))).status, 413)
   assert.equal(host.status().plugins[0].pid, null)

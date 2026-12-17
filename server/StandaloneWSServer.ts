@@ -479,7 +479,7 @@ export class StandaloneWSServer {
         }
         const result = this.shuttingDown ? 'closed' : host ? await host.control(raw.id, action) : 'unknown'
         if (result !== 'ok') {
-          res.writeHead(result === 'unknown' ? 404 : result === 'closed' ? 503 : 409).end()
+          res.writeHead(result === 'unknown' ? 404 : result === 'forbidden' ? 403 : result === 'closed' ? 503 : 409).end()
           return
         }
       } else if (admin || req.method !== 'GET') {

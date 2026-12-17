@@ -3,8 +3,9 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { Payload, ServerPayloads, WorldEvent } from '../contracts/index'
-import { isPluginAdminInfo, pluginApiVersion, pluginCapabilities, pluginIdentifierPattern, pluginIdPattern } from '../contracts/plugin'
+import { isPluginAdminInfo, pluginApiVersion, pluginCapabilities, pluginFeatureActions, pluginIdentifierPattern, pluginIdPattern } from '../contracts/plugin'
 import type {
   PluginAction, PluginAdminInfo, PluginAdminResult, PluginCapability, PluginChat, PluginEvent, PluginHostFrame, PluginSnapshot,
   PluginStageEvent, PluginStageFrame, PluginStatus, PluginTool,
@@ -27,6 +28,7 @@ interface PluginDefinition {
   interpreter: string
   granted: PluginCapability[]
   tools?: PluginTool[]
+  builtinTools?: PluginTool[]
   admin?: PluginAdminInfo
 }
 
@@ -96,7 +98,12 @@ async function readOptOuts(runtime: string, stem: string): Promise<string[] | nu
 export async function loadPluginConfig(
   path: string, options: { onError?: (index: number, error: unknown) => void } = {},
 ): Promise<PluginDefinition[]> {
-  const config = await readJson(path)
+  return parsePluginConfig(dirname(path), await readJson(path), options.onError)
+}
+
+async function parsePluginConfig(
+  directory: string, config: unknown, onError?: (index: number, error: unknown) => void,
+): Promise<PluginDefinition[]> {
   if (!object(config) || !Array.isArray(config.plugins)) throw new Error('plugin config requires a plugins array')
   const definitions = new Map<string, PluginDefinition>()
   for (const [index, item] of (config.plugins as unknown[]).entries()) {
@@ -111,7 +118,7 @@ export async function loadPluginConfig(
       if (typeof interpreter !== 'string') throw new Error('invalid plugin interpreter')
       const command = interpreter.trim()
       if (!command) throw new Error('invalid plugin interpreter')
-      const manifestPath = await realpath(resolve(dirname(path), manifestFile))
+      const manifestPath = await realpath(resolve(directory, manifestFile))
       const manifest = await readJson(manifestPath)
       if (!object(manifest) || typeof manifest.id !== 'string' || !pluginIdPattern.test(manifest.id) ||
           manifest.apiVersion !== pluginApiVersion || typeof manifest.entry !== 'string')
@@ -139,10 +146,59 @@ export async function loadPluginConfig(
       })
     } catch (error) {
       console.error(`plugin.config[${index}]`, String(error))
-      options.onError?.(index, error)
+      onError?.(index, error)
     }
   }
   return [...definitions.values()]
+}
+
+const wikiId = 'meme-wiki'
+const builtinStem = 'plugins-builtin'
+
+async function loadBuiltinWiki(runtime: string, disabled: Set<string>): Promise<PluginDefinition> {
+  // Pin the entry and permission ceiling in the host. Never discover scripts or read a user launch list here.
+  const root = await realpath(fileURLToPath(new URL('..', import.meta.url)))
+  const [wiki] = await parsePluginConfig(root, { plugins: [{
+    manifest: 'plugins/meme-wiki/plugin.json',
+    grant: ['context.provide', 'tool.provide', 'admin.provide'],
+    tools: ['lookup', 'example'], adminActions: ['list', 'test', 'upsert', 'delete'],
+  }] }, (_, error) => { throw error })
+  if (wiki.id !== wikiId || !wiki.tools || relative(root, wiki.entry) !== ['plugins', wikiId, 'index.mjs'].join(sep))
+    throw new Error('内置梗百科入口无效')
+  const file = builtinStem + '.json'
+  let state: unknown
+  try {
+    state = await readJson(resolve(runtime, file))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    state = { enabled: false, context: true, tools: false }
+  }
+  if (!object(state) || typeof state.enabled !== 'boolean' || typeof state.context !== 'boolean' ||
+      typeof state.tools !== 'boolean') throw new Error(`invalid settings in ${file}`)
+  if (!state.enabled) disabled.add(wikiId)
+  wiki.builtinTools = wiki.tools
+  if (!state.context) wiki.granted = wiki.granted.filter(g => g !== 'context.provide')
+  if (!state.tools) {
+    wiki.granted = wiki.granted.filter(g => g !== 'tool.provide')
+    wiki.tools = undefined
+  }
+  return wiki
+}
+
+const supervisorError = '无法启动 Windows 插件监督进程，请检查内核 Python 配置'
+async function supervisorPython(options: PluginHostOptions): Promise<string | undefined> {
+  try {
+    // A venv redirector can retain copies of the pipes after shutdown.
+    const { stdout } = await promisify(execFile)(options.python ?? 'python',
+      ['-I', '-S', '-c', 'import sys;sys.stdout.buffer.write(sys._base_executable.encode("utf-8"))'],
+      { windowsHide: true, timeout: 3000, env: sanitizeChildEnv() })
+    if (!isAbsolute(stdout)) throw new Error('invalid plugin supervisor interpreter')
+    return stdout
+  } catch (error) {
+    options.count('plugin.supervisor.failed')
+    console.error('plugin.supervisor', String(error))
+    return undefined
+  }
 }
 
 function projectStage(event: Payload<ServerPayloads>): PluginStageEvent | null {
@@ -189,11 +245,12 @@ interface PluginPreferences {
   name: string
   errors: string[]
   disabled: Set<string>
-  save: (disabled: string[]) => Promise<void>
+  save: (disabled: string[], granted: PluginCapability[]) => Promise<void>
 }
 
 interface PluginHostOptions {
   python?: string
+  getToolBlock?: () => PluginStatus['toolBlock']
   onChat: (id: string, chat: PluginChat) => 'invalid_chat' | 'replay_read_only' | null
   getStagePlayback: () => Payload<ServerPayloads, 'control' | 'playback_start'>[]
   isAudioReady: () => boolean
@@ -210,14 +267,28 @@ export class PluginHost {
   private seq = 0
   private pending: { id: string; done: Promise<void> } | null = null
 
-  static async load(path: string, runtime: string, options: PluginHostOptions): Promise<PluginHost> {
+  static async load(path: string | undefined, runtime: string, options: PluginHostOptions): Promise<PluginHost> {
     const errors: string[] = []
     const disabled = new Set<string>()
+    let definitions: PluginDefinition[] = []
+    if (path === undefined) {
+      try {
+        definitions = [await loadBuiltinWiki(runtime, disabled)]
+      } catch (error) {
+        options.count('plugin.config.failed')
+        console.error('plugin.builtin', String(error))
+        errors.push(configError(error))
+      }
+      return PluginHost.prepare(definitions, runtime, options, {
+        name: '内置插件', errors, disabled,
+        save: (ids, granted) => writeJsonAtomic(runtime, builtinStem + '.json', builtinStem, {
+          enabled: !ids.includes(wikiId), context: granted.includes('context.provide'), tools: granted.includes('tool.provide'),
+        }, 'plugin.temp_cleanup'),
+      })
+    }
     const absolute = resolve(path)
     let stem = ''
     const save = (ids: string[]) => writeJsonAtomic(runtime, stem + '.json', stem, { disabled: ids }, 'plugin.temp_cleanup')
-    let definitions: PluginDefinition[] = []
-    let jobPython: string | undefined
     try {
       const physical = await realpath(absolute)
       const canonical = process.platform === 'win32' ? physical.toLowerCase() : physical
@@ -259,31 +330,28 @@ export class PluginHost {
       console.error('plugin.config', String(error))
       errors.push(configError(error))
     }
-    if (process.platform === 'win32' && definitions.length) {
-      try {
-        // A venv redirector keeps copies of the pipes and can outlive the
-        // process being stopped. Run the stdlib-only supervisor directly.
-        const { stdout } = await promisify(execFile)(options.python ?? 'python',
-          ['-I', '-S', '-c', 'import sys;sys.stdout.buffer.write(sys._base_executable.encode("utf-8"))'],
-          { windowsHide: true, timeout: 3000, env: sanitizeChildEnv() })
-        if (!isAbsolute(stdout)) throw new Error('invalid plugin supervisor interpreter')
-        jobPython = stdout
-      } catch (error) {
-        options.count('plugin.supervisor.failed')
-        console.error('plugin.supervisor', String(error))
-        errors.push('无法启动 Windows 插件监督进程，请检查内核 Python 配置')
+    return PluginHost.prepare(definitions, runtime, options, { name: basename(path), errors, disabled, save })
+  }
+
+  private static async prepare(
+    definitions: PluginDefinition[], runtime: string, options: PluginHostOptions, preferences: PluginPreferences,
+  ) {
+    let jobPython: string | undefined
+    if (process.platform === 'win32' && definitions.some(p => !p.builtinTools || !preferences.disabled.has(p.id))) {
+      jobPython = await supervisorPython(options)
+      if (!jobPython) {
+        preferences.errors.push(supervisorError)
         definitions = []
       }
     }
-    return new PluginHost(definitions, options, { name: basename(path), errors, disabled, save },
-      resolve(runtime, 'plugins'), jobPython)
+    return new PluginHost(definitions, options, preferences, resolve(runtime, 'plugins'), jobPython)
   }
 
   private constructor(
     definitions: PluginDefinition[], private readonly options: PluginHostOptions,
     private readonly preferences: PluginPreferences,
     private readonly dataRoot: string,
-    private readonly jobPython?: string,
+    private jobPython?: string,
   ) {
     this.plugins = definitions.map(definition => ({
       ...definition, run: null, stopping: Promise.resolve(), restart: null, restarts: 0, failed: false, events: [],
@@ -292,10 +360,12 @@ export class PluginHost {
   }
 
   status(): PluginSnapshot {
+    const toolBlock = this.options.getToolBlock?.()
     return {
       config: this.preferences.name, errors: this.preferences.errors, busy: this.pending?.id ?? null,
       plugins: this.plugins.map(p => ({
         id: p.id, enabled: !this.preferences.disabled.has(p.id), granted: p.granted.slice(),
+        ...(p.builtinTools ? { builtin: true as const, ...(toolBlock ? { toolBlock } : {}) } : {}),
         state: p.run ? (p.run.ready ? 'ready' : p.run.eof ? 'stopped' : 'starting') : p.restart ? 'retrying' : p.failed ? 'failed' : 'stopped',
         ...(p.tools ? { tools: p.tools.map(tool => tool.name) } : {}),
         ...(p.admin ? { admin: { ...(p.admin.ui ? { ui: p.admin.ui } : {}), actions: p.admin.actions.slice() } } : {}),
@@ -325,7 +395,7 @@ export class PluginHost {
     return { status: 'ok', reply }
   }
 
-  async control(id: string, action: PluginAction): Promise<'ok' | 'unknown' | 'busy' | 'disabled' | 'closed'> {
+  async control(id: string, action: PluginAction): Promise<'ok' | 'unknown' | 'busy' | 'disabled' | 'closed' | 'forbidden'> {
     if (this.closed) return 'closed'
     const plugin = this.plugins.find(p => p.id === id)
     if (!plugin) return 'unknown'
@@ -333,8 +403,10 @@ export class PluginHost {
     if (this.pending) return 'busy'
     const disabled = this.preferences.disabled.has(id)
     if (action === 'disable' && disabled || action === 'enable' && !disabled) return 'ok'
-    if (disabled && action !== 'enable') return 'disabled'
-    const done = this.apply(plugin, action)
+    const feature = pluginFeatureActions.find(value => value === action)
+    if (feature && !plugin.builtinTools) return 'forbidden'
+    if (!feature && disabled && action !== 'enable') return 'disabled'
+    const done = feature ? this.setFeature(plugin, feature) : this.apply(plugin, action)
     this.pending = { id, done }
     try {
       await done
@@ -344,14 +416,35 @@ export class PluginHost {
     }
   }
 
+  private async setFeature(plugin: PluginInstance, action: typeof pluginFeatureActions[number]): Promise<void> {
+    const capability = action === 'enableTools' || action === 'disableTools' ? 'tool.provide' : 'context.provide'
+    const enable = action === 'enableTools' || action === 'enableContext'
+    if (plugin.granted.includes(capability) === enable) return
+    const granted: PluginCapability[] = enable ? [...plugin.granted, capability] : plugin.granted.filter(g => g !== capability)
+    await this.preferences.save([...this.preferences.disabled], granted)
+    plugin.granted = granted
+    plugin.tools = granted.includes('tool.provide') ? plugin.builtinTools : undefined
+    // Grants travel in hello. Retire the old RPC generation, but never wake a stopped plugin.
+    if (plugin.run || plugin.restart) await this.apply(plugin, 'restart')
+  }
+
   private async apply(plugin: PluginInstance, action: PluginAction): Promise<void> {
     if (action === 'enable' || action === 'disable') {
       const prefs = this.preferences
       const next = new Set(prefs.disabled)
-      if (action === 'enable') next.delete(plugin.id)
-      else next.add(plugin.id)
+      if (action === 'enable') {
+        if (process.platform === 'win32' && !this.jobPython) {
+          this.jobPython = await supervisorPython(this.options)
+          if (!this.jobPython) {
+            this.record(plugin, supervisorError)
+            throw new Error(supervisorError)
+          }
+          if (this.closed) return
+        }
+        next.delete(plugin.id)
+      } else next.add(plugin.id)
       // Commit first so a failed save leaves both the current run and next startup unchanged.
-      await prefs.save([...next])
+      await prefs.save([...next], plugin.granted)
       prefs.disabled = next
     }
     if (this.closed || (action === 'start' && plugin.run && !plugin.run.eof)) return

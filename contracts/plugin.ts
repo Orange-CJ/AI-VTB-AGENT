@@ -32,11 +32,14 @@ export type PluginAdminResult =
   | { ok: false; error: string; code?: string }
 
 // Operator-only controls. These never enter the plugin JSONL protocol.
-export const pluginActions = ['enable', 'disable', 'start', 'stop', 'restart'] as const
+export const pluginFeatureActions = ['enableContext', 'disableContext', 'enableTools', 'disableTools'] as const
+export const pluginActions = ['enable', 'disable', 'start', 'stop', 'restart', ...pluginFeatureActions] as const
 export type PluginAction = typeof pluginActions[number]
 export const pluginStates = ['stopped', 'starting', 'ready', 'retrying', 'failed'] as const
 export interface PluginStatus {
   id: string
+  builtin?: true
+  toolBlock?: 'thinking' | 'profile' | 'no-key'
   enabled: boolean
   state: typeof pluginStates[number]
   granted: PluginCapability[]

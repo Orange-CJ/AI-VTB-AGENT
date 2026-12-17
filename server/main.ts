@@ -24,7 +24,7 @@ import { kernelGraceMs, shutdownMs } from '../contracts/shutdown.mjs'
 import { ContextManager } from './ContextManager'
 import { MemoryWriter } from './MemoryWriter'
 import { makeSummarizer } from './LLMStreamWorker'
-import { makeLlmEndpoint, llmApiKey } from './LlmEndpoint'
+import { makeLlmEndpoint, llmApiKey, llmToolsEnabled } from './LlmEndpoint'
 import { CosyEngine } from './CosyEngine'
 import { DeviceSink } from './DeviceSink'
 import { Window } from './Window'
@@ -203,8 +203,13 @@ const inputManager = new DanmakuInputManager({
 })
 metrics.readDanmakuState = () => inputManager.state
 
-const pluginHost = pluginsConfig === undefined ? null : await PluginHost.load(pluginsConfig, runtimeDirectory, {
+const pluginHost = replay !== null && pluginsConfig === undefined ? null : await PluginHost.load(pluginsConfig, runtimeDirectory, {
   python: config.python,
+  getToolBlock: () => {
+    if (!llmKey) return 'no-key'
+    if (llmToolsEnabled(llmEndpoint, coordinator.currentSettings.thinking)) return undefined
+    return llmToolsEnabled(llmEndpoint, 'disabled') ? 'thinking' : 'profile'
+  },
   onChat: (id, chat) => {
     if (replay !== null) return 'replay_read_only'
     const event = normalizePluginChat(chat, id, Date.now(), config)
@@ -251,9 +256,11 @@ const coordinator: TurnCoordinator = new TurnCoordinator({
         },
 })
 
+// The built-in wiki only sees selected turns. Keep raw input and stage callbacks off the default path.
+const eventPlugins = pluginsConfig === undefined ? null : pluginHost
 window = new Window(
   metrics, coordinator.schedule, coordinator.canTriggerFiller, context.isEventRevoked,
-  pluginHost ? (event, signal) => pluginHost.beforeEvent(event, config, replay !== null, signal) : undefined,
+  eventPlugins ? (event, signal) => eventPlugins.beforeEvent(event, config, replay !== null, signal) : undefined,
 )
 const ttsLabel = 'CosyVoice3 GGUF · 24k→48k FIR'
 hub = new StandaloneWSServer({
@@ -292,7 +299,7 @@ hub = new StandaloneWSServer({
   dev,
   blivechatAvailable: inputManager.blivechatAvailable,
   blivechatHost: blivechatHost.status,
-  onStageEvent: pluginHost === null ? undefined : pluginHost.publishStage,
+  onStageEvent: eventPlugins?.publishStage,
 })
 coordinator.attach(hub, window)
 
