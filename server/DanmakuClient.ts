@@ -22,6 +22,9 @@ const clean = (value: string, max: number): string =>
     .join('')
 const guardNames = { 1: '总督', 2: '提督', 3: '舰长' } as const
 const guardName = (level: unknown): string => level === 1 || level === 2 || level === 3 ? guardNames[level] : '大航海'
+type EventKind = 'chat' | 'gift' | 'free_gift' | 'guard' | 'sc'
+const giftKind = (gold: unknown) =>
+  typeof gold === 'number' && Number.isFinite(gold) && gold > 0 ? 'gift' : 'free_gift'
 
 // The Web worker sends large integer IDs as decimal strings. Never round-trip them through Number.
 function webScBusinessId(value: unknown): string | null {
@@ -46,7 +49,7 @@ export function normalizeWorld(
       typeof message.open_id !== 'string' || !openIdPattern.test(message.open_id) ||
       typeof message.nickname !== 'string'
     ) return null
-    let kind: 'chat' | 'gift' | 'guard' | 'sc'
+    let kind: EventKind
     let text: string
     if (message.kind === 'chat' && typeof message.text === 'string') {
       kind = 'chat'
@@ -55,7 +58,8 @@ export function normalizeWorld(
       message.kind === 'gift' && typeof message.giftName === 'string' &&
       typeof message.count === 'number' && Number.isSafeInteger(message.count) && message.count > 0
     ) {
-      kind = 'gift'
+      // BliveChat v1.10.4 reports paid gold in totalCoin and free coins separately.
+      kind = giftKind(message.totalCoin)
       text = `送出 ${clean(message.giftName, 64) || '礼物'} ×${message.count}`
     } else if (message.kind === 'guard' && (message.level === 1 || message.level === 2 || message.level === 3)) {
       kind = 'guard'
@@ -79,7 +83,7 @@ export function normalizeWorld(
     text: unknown,
     businessId: unknown,
     upstream: unknown,
-    kind: 'chat' | 'gift' | 'guard' | 'sc'
+    kind: EventKind
   if (command === 'DANMU_MSG') {
     const info = payload.info
     if (!Array.isArray(info) || !Array.isArray(info[2]) || !Array.isArray(info[0])) return null
@@ -109,7 +113,7 @@ export function normalizeWorld(
     if (data === null || typeof data !== 'object') return null
     uid = data.uid
     nickname = data.uname ?? data.username
-    kind = command === 'GUARD_BUY' ? 'guard' : 'gift'
+    kind = command === 'GUARD_BUY' ? 'guard' : giftKind(data.coin_type === 'gold' ? data.total_coin : 0)
     if (kind === 'guard') {
       const months = Number.isSafeInteger(data.num) && data.num > 0 ? ` ${data.num} 个月` : ''
       text = `开通${guardName(data.guard_level)}${months}`
@@ -174,18 +178,19 @@ export function rewriteChat(
 }
 
 function classifyText(
-  kind: 'chat' | 'gift' | 'guard' | 'sc', text: string, config: Pick<Config, 'mentions' | 'keywords'>,
+  kind: EventKind, text: string, config: Pick<Config, 'mentions' | 'keywords'>,
 ): Pick<WorldEvent, 'text' | 'tags'> | null {
   const body = clean(text, 256)
   if (!body || (kind === 'chat' && !/[\p{L}\p{N}]/u.test(body))) return null
   const tags: WorldEvent['tags'][number][] = [kind]
+  if (kind === 'free_gift') return { text: body, tags }
   if (config.mentions.some(word => body.includes(`@${word}`))) tags.push('mention')
   if (config.keywords.some(word => body.includes(word))) tags.push('keyword')
   return { text: body, tags }
 }
 
 function makeWorld(
-  kind: 'chat' | 'gift' | 'guard' | 'sc', text: string, nickname: string, viewer: string | null,
+  kind: EventKind, text: string, nickname: string, viewer: string | null,
   businessId: unknown, upstream: unknown, ts: number, source: string, room: string,
   config: Pick<Config, 'mentions' | 'keywords'>
 ): WorldEvent | null {

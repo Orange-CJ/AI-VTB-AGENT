@@ -13,7 +13,7 @@ test('only normalized event tags identify paid interactions, including peers and
   const event = (kind: string, extra: object = {}) => normalizeWorld({
     kind, id: kind, open_id: 'viewer', nickname: '小晴', ...extra,
   }, 1, 'blivechat-open', '123', { mentions: [], keywords: [] })!
-  const gift = event('gift', { giftName: '星星', count: 2 })
+  const gift = event('gift', { giftName: '星星', count: 2, totalCoin: 200 })
   const fake = event('chat', { text: gift.text, tags: ['gift'] })
   const guard = event('guard', { level: 3 }), sc = event('sc', { text: '晚上好' })
   const payload = JSON.parse(cm.assemble(fake, [gift, guard, sc], baseSettings).at(-1)!.content)
@@ -218,6 +218,24 @@ test('ContextManager maintains strict role alternation with summary and viewer t
     untrustedViewerData: { nickname: viewer.nickname, text: '你好' },
   })
   assert.notEqual(prompt[2].content, '你好')
+})
+
+test('viewer traits require a self-report at a clause boundary and exclude questions', () => {
+  const cm = new ContextManager(null, undefined, profilesEnabled)
+  const say = (ask: string) => cm.commit({ id: ask, ask, said: '收到', ending: 'done' }, '42')
+  say('你好')
+  for (const text of [
+    '你以为我是傻子吗', '我是不是来晚了', '他说我是程序员', '我是以为你走了', '我是说今天',
+    '我是真的没听清', '我叫啥来着', '我是谁', '我喜欢唱歌吗', '我住在北京呢', '我是新人么',
+    '我是程序员？', '我喜欢唱歌?', '我是学生，对吗？', '我是学生，对吗', '我叫小明？不是的。',
+  ]) {
+    say(text)
+    assert.deepEqual(cm.exportState().profiles['42'].traits, [], text)
+  }
+  say('你好，我叫小明。')
+  say('早上好, 我喜欢小说, 今天来听歌')
+  say('你好吗？我的职业是程序员！')
+  assert.deepEqual(cm.exportState().profiles['42'].traits, ['我叫小明', '我喜欢小说', '我的职业是程序员'])
 })
 
 test('ContextManager persists and restores viewer profiles and summaries safely', () => {

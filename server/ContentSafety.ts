@@ -1,4 +1,6 @@
-const SEPARATOR_PATTERN = /[\p{P}\p{S}\p{Cc}\p{Cf}\s]+/gu
+const HARD_BOUNDARY = /[。｡.．！？!?，,、；;：:\r\n\u2028\u2029]/u
+// Keep clause boundaries literal on both sides of the match. Fold other separators as before.
+const SEPARATOR_PATTERN = new RegExp(String.raw`(?:(?!${HARD_BOUNDARY.source})[\p{P}\p{S}\p{Cc}\p{Cf}\s])+`, 'gu')
 const MARK_PATTERN = /\p{M}+/gu
 
 export function compactForSafety(text: string): string {
@@ -41,6 +43,7 @@ function isBoundary(chars: readonly string[], idx: number, fullCompacted: string
  */
 export class ContentSafetyFilter {
   private readonly patterns: readonly string[]
+  private readonly literalBoundaries = new Set<string>()
   private readonly maxPatternLen: number
   readonly active: boolean
 
@@ -51,6 +54,7 @@ export class ContentSafetyFilter {
       const normalized = compactForSafety(word)
       if (!normalized || unique.has(normalized)) continue
       unique.add(normalized)
+      for (const ch of normalized) if (HARD_BOUNDARY.test(ch)) this.literalBoundaries.add(ch)
       const len = Array.from(normalized).length
       if (len > maxLen) maxLen = len
     }
@@ -62,26 +66,30 @@ export class ContentSafetyFilter {
   match(text: string): string | null {
     if (!this.active || !text) return null
     const compacted = compactForSafety(text)
-    if (!compacted) return null
-    for (const pattern of this.patterns) {
-      if (compacted.includes(pattern)) return pattern
-    }
-    return null
+    return this.patterns.find(pattern => compacted.includes(pattern)) ?? null
   }
 
   splitSafePrefix(
     text: string,
     flush: boolean
   ): { safe: string; hold: string; matched: string | null } {
+    if (!this.active || !text) return { safe: text, hold: '', matched: null }
     const matched = this.match(text)
     if (matched !== null) return { safe: '', hold: '', matched }
-    if (!this.active || flush || !text) {
-      return { safe: text, hold: '', matched: null }
+    const hold = flush ? '' : this.holdSuffix(text)
+    return { safe: text.slice(0, text.length - hold.length), hold, matched: null }
+  }
+
+  private holdSuffix(text: string): string {
+    // Only release through a boundary that cannot be part of a configured word.
+    for (let i = text.length - 1; i >= 0; i--) {
+      if (HARD_BOUNDARY.test(text[i]) && !this.literalBoundaries.has(text[i].normalize('NFKC'))) {
+        text = text.slice(i + 1)
+        break
+      }
     }
     const fullCompacted = compactForSafety(text)
-    if (Array.from(fullCompacted).length < this.maxPatternLen) {
-      return { safe: '', hold: text, matched: null }
-    }
+    if (Array.from(fullCompacted).length < this.maxPatternLen) return text
     const chars = Array.from(text)
     let tailIdx = 0
     for (let i = chars.length - 1; i >= 1; i--) {
@@ -90,22 +98,12 @@ export class ContentSafetyFilter {
         break
       }
     }
-    if (tailIdx === 0) {
-      return { safe: '', hold: text, matched: null }
-    }
+    if (tailIdx === 0) return text
     const neededImmutable = this.maxPatternLen - 1
-    if (neededImmutable === 0) {
-      return {
-        safe: chars.slice(0, tailIdx).join(''),
-        hold: chars.slice(tailIdx).join(''),
-        matched: null,
-      }
-    }
+    if (neededImmutable === 0) return chars.slice(tailIdx).join('')
     const openTailCompacted = compactForSafety(chars.slice(tailIdx).join(''))
     const beforeTailCompacted = compactForSafety(chars.slice(0, tailIdx).join(''))
-    if (Array.from(beforeTailCompacted).length < neededImmutable) {
-      return { safe: '', hold: text, matched: null }
-    }
+    if (Array.from(beforeTailCompacted).length < neededImmutable) return text
     let splitAt = 0
     for (let i = tailIdx - 1; i >= 1; i--) {
       if (!isBoundary(chars, i, fullCompacted)) continue
@@ -118,10 +116,6 @@ export class ContentSafetyFilter {
         break
       }
     }
-    return {
-      safe: chars.slice(0, splitAt).join(''),
-      hold: chars.slice(splitAt).join(''),
-      matched: null,
-    }
+    return chars.slice(splitAt).join('')
   }
 }

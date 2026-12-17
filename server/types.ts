@@ -10,7 +10,7 @@ export class SummaryUnavailable extends Error {
 export const normalizeEventId = (id: string): string => Array.from(id).slice(0, 200).join('')
 export function viewerKind(event: WorldEvent): ReplyItem['kind'] {
   return event.tags.includes('sc') ? 'sc' : event.tags.includes('guard') ? 'guard'
-    : event.tags.includes('gift') ? 'gift' : 'chat'
+    : event.tags.includes('gift') || event.tags.includes('free_gift') ? 'gift' : 'chat'
 }
 export function sanitizeChildEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env = { ...baseEnv }

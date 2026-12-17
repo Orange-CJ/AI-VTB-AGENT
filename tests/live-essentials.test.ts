@@ -399,9 +399,48 @@ test('ContentSafetyFilter detects obfuscated variants and holds minimal streamin
   assert.equal(kanaFilter.splitSafePrefix(ka1.hold + 'ﾞ', false).matched, 'ガ')
 })
 
+test('ContentSafetyFilter never joins words across sentence and clause boundaries', () => {
+  const filter = new ContentSafetyFilter(['日本'])
+  for (const boundary of ['。', '.', '！', '？', '!', '?', '，', ',', '；', ';', '\n', '\r\n', '\u2028']) {
+    const left = '祝你生日' + boundary
+    const right = '本来想给你唱首歌的'
+    assert.equal(filter.match(left + right), null)
+    const first = filter.splitSafePrefix('祝你生日', false)
+    const next = filter.splitSafePrefix(first.hold + boundary, false)
+    assert.equal(first.safe + next.safe, left)
+    assert.equal(next.hold, '')
+    assert.deepEqual(filter.splitSafePrefix(next.hold + right, true), { safe: right, hold: '', matched: null })
+  }
+  assert.equal(filter.match('日·本，晚安'), '日本')
+  const first = filter.splitSafePrefix('祝你生日。日\u200b-', false)
+  assert.equal(first.safe, '祝你生日。')
+  assert.equal(filter.splitSafePrefix(first.hold + ' 本', true).matched, '日本')
+})
+
+test('ContentSafetyFilter preserves punctuation explicitly present in blocked words', () => {
+  const filter = new ContentSafetyFilter(['日本', 'example.com', '测试，词', 'abc:def'])
+  assert.equal(filter.match('祝你生日。本来想给你唱首歌的'), null)
+  assert.equal(filter.match('example。com'), null)
+  assert.equal(filter.splitSafePrefix('祝你生日。', false).hold, '')
+  for (const [text, expected] of [
+    ['example.com', 'example.com'], ['ＥＸＡＭＰＬＥ．c\u200bom', 'example.com'],
+    ['测试，词', '测试,词'], ['abc：def', 'abc:def'],
+  ]) {
+    assert.equal(filter.match(text), expected)
+    let hold = ''
+    const chars = Array.from(text)
+    for (const [i, ch] of chars.entries()) {
+      const step = filter.splitSafePrefix(hold + ch, false)
+      assert.equal(step.safe, '')
+      assert.equal(step.matched, i === chars.length - 1 ? expected : null)
+      hold = step.hold
+    }
+  }
+})
+
 test('ContentSafetyFilter folds Unicode separators and leftover combining marks across chunk boundaries', () => {
   const filter = new ContentSafetyFilter(['违禁词', 'café', 'ガ', '각'])
-  for (const text of ['违#禁@词', '违「禁」・词', '违🫠禁👩‍💻词', '违\u0301禁\u0301词', '违+={禁}$%&词']) {
+  for (const text of ['违#禁@词', '违「禁」・词', '违🫠禁👩‍💻词', '违\u0301禁\u0301词', '违+={禁}$%&词', '违<禁>词']) {
     assert.equal(filter.match(text), '违禁词')
     for (let i = 1; i < text.length; i++) {
       const first = filter.splitSafePrefix('前面的安全文字' + text.slice(0, i), false)

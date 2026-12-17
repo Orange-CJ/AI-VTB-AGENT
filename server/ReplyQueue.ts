@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { replyLimits, type PaidOutcome, type ReplyItem, type ReplyStatus, type WorldEvent } from '../contracts/index'
 import type { Metrics } from './Metrics'
 import { normalizeEventId, viewerKind } from './types'
-import { mergeGiftEvent, priority, type Decision } from './Window'
+import { mergeGiftEvent, priority, recentViewerRank, selectionRank, type Decision } from './Window'
 
-const rank = (d: Decision) => d.rank ?? d.priority
+const rank = (d: Decision) => selectionRank(d.selected, d.rank ?? d.priority)
 const firstArrival = (d: Decision) => d.firstArrived ?? d.arrived
 const expires = (d: Decision) => d.arrived + (d.priority >= 3 ? replyLimits.paidMs : replyLimits.chatMs)
 function describe(event: WorldEvent, id: string): ReplyItem {
@@ -140,7 +140,7 @@ export class ReplyQueue {
       const conflicts = chats.filter(item => item.selected.text === incoming.text ||
         (incoming.uid !== null && item.selected.uid === incoming.uid))
       if (conflicts.some(item => item === this.pinned || rank(item) > rank(decision)) ||
-          (rank(decision) < 0 && chats.some(item => rank(item) >= 0))) {
+          (rank(decision) === recentViewerRank && chats.some(item => rank(item) >= 0))) {
         this.metrics.count('drop.pending_lower_priority')
         this.metrics.count('queue.discarded_inputs', 1 + decision.others.length)
         return false
