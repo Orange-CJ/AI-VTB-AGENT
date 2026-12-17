@@ -24,6 +24,7 @@ import { kernelGraceMs, shutdownMs } from '../contracts/shutdown.mjs'
 import { ContextManager } from './ContextManager'
 import { MemoryWriter } from './MemoryWriter'
 import { makeSummarizer } from './LLMStreamWorker'
+import { makeLlmEndpoint, llmApiKey } from './LlmEndpoint'
 import { CosyEngine } from './CosyEngine'
 import { DeviceSink } from './DeviceSink'
 import { Window } from './Window'
@@ -90,11 +91,8 @@ const blivechatConfigPath = options.get('--blivechat-config') ?? (config.blivech
 const savedMemory = await loadMemory(runtimeDirectory)
 if (savedMemory.corrupted) metrics.setFaultSource('config_io', 'memory_load')
 
-const llmKey = process.env.DEEPSEEK_API_KEY?.trim()
-if (!llmKey) {
-  delete process.env.DEEPSEEK_API_KEY
-  metrics.faults.add('llm_http')
-}
+const llmKey = llmApiKey(config)
+if (!llmKey) metrics.faults.add('llm_http')
 
 let initialSettings: Settings = defaults(config)
 let settingsMigrated = false
@@ -141,7 +139,7 @@ if (!voices.includes(initialSettings.voice)) initialSettings.voice = config.voic
 
 const token = generateToken()
 const attachToken = generateToken()
-const llmEndpoint = { url: config.llmUrl, model: config.llmModel, dialect: config.llmDialect }
+const llmEndpoint = makeLlmEndpoint(config)
 
 const audit = new AuditSession(options.has('--demo-audit'), runtimeDirectory)
 const memory = new MemoryWriter(state => saveMemory(state, runtimeDirectory), metrics)
@@ -222,6 +220,7 @@ const pluginHost = pluginsConfig === undefined ? null : await PluginHost.load(pl
 
 const coordinator: TurnCoordinator = new TurnCoordinator({
   config,
+  getLlmKey: () => llmKey,
   runtimeDirectory,
   metrics,
   context,

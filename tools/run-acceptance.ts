@@ -59,14 +59,14 @@ if (command === 'inspect' && args.includes('--extensions')) {
   // Keep the candidate executable relative. Only the shared read-only inputs point outside it.
   const { ttsEngine, ttsSha256, ttsPlaybackMode, ttsBufferMarginMs, ttsLoudnessNormalize, ttsTargetRmsDbfs,
     ttsEmotionGainDb, cosyVoices, cosyBufferSeconds, cosyFirstBufferSeconds, cosyBackend, cosyDiffusionSteps,
-    cosyThreads, cosyChunkTokens, voiceId, modelUrl, llmUrl, llmModel, llmDialect } = source
+    cosyThreads, cosyChunkTokens, voiceId, modelUrl, llmUrl, llmModel, llmDialect, llmProfile, llmKeyEnv } = source
   for (const voice of cosyVoices ?? [])
     for (const ref of [voice, ...Object.values(voice.emotions ?? {})]) ref.prompt = resolve(ref.prompt)
   const config = {
     device, port, room: '', fillerFiles: [], viewerProfilesEnabled: false,
     ttsEngine, ttsSha256, ttsPlaybackMode, ttsBufferMarginMs, ttsLoudnessNormalize, ttsTargetRmsDbfs,
     ttsEmotionGainDb, cosyVoices, cosyBufferSeconds, cosyFirstBufferSeconds, cosyBackend, cosyDiffusionSteps,
-    cosyThreads, cosyChunkTokens, voiceId, modelUrl, llmUrl, llmModel, llmDialect,
+    cosyThreads, cosyChunkTokens, voiceId, modelUrl, llmUrl, llmModel, llmDialect, llmProfile, llmKeyEnv,
     ttsModel: resolve(source.ttsModel), cosyPrompt: resolve(source.cosyPrompt),
     python: /[\\/]/u.test(source.python) ? resolve(source.python) : source.python,
     cudaBin: resolve(source.cudaBin || 'dependencies/cuda-12.8/bin'),

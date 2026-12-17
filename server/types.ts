@@ -15,7 +15,7 @@ export function viewerKind(event: WorldEvent): ReplyItem['kind'] {
 export function sanitizeChildEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env = { ...baseEnv }
   for (const key of Object.keys(env)) {
-    if (/^(deepseek_api_key|bili_cookie|vtuber_event_tokens|vtuber_plugin_data_dir)$/i.test(key)) delete env[key]
+    if (/^((deepseek|llm|gemini|openai)_api_key|bili_cookie|vtuber_event_tokens|vtuber_plugin_data_dir)$/i.test(key)) delete env[key]
   }
   return env
 }

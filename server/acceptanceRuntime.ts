@@ -12,6 +12,7 @@ import { ContextManager } from './ContextManager'
 import { CosyEngine, sha256File } from './CosyEngine'
 import { DeviceSink } from './DeviceSink'
 import { makeSummarizer, type LlmEndpoint } from './LLMStreamWorker'
+import { makeLlmEndpoint, llmApiKey, llmKeyEnv } from './LlmEndpoint'
 import { MemoryWriter } from './MemoryWriter'
 import { Metrics } from './Metrics'
 import { TurnCoordinator } from './TurnCoordinator'
@@ -290,7 +291,6 @@ export async function withHardware(
   options: HardwareOptions & { replayReplies?: readonly string[] },
   exercise: (run: HardwareRun) => Promise<Pick<AcceptanceReport, 'status' | 'observed' | 'limit'>>
 ): Promise<AcceptanceReport> {
-  const key = process.env.DEEPSEEK_API_KEY
   const local = options.live ? null : replayServer(name === 'soak', options.replayReplies)
   const abort = new AbortController()
   const stop = () => abort.abort()
@@ -300,11 +300,11 @@ export async function withHardware(
     evidence: options.outPath ?? (root && join(root, 'report.json')),
   })
   try {
-    if (options.live && !key?.trim()) return unavailable('在线验收缺少 DEEPSEEK_API_KEY')
     if (!options.live && !options.configPath) return unavailable('离线硬件验收需通过 --config 选择声卡与本机模型')
     // A missing, explicitly supplied config.local.json must not fall back to default audio hardware.
     if (options.configPath != null) await stat(options.configPath)
     const config = await loadConfig(options.configPath ?? undefined)
+    if (options.live && !llmApiKey(config)) return unavailable(`在线验收缺少 ${llmKeyEnv(config)}`)
     const manifest = options.manifest ? await verifyRuntime(options.manifest, config.ttsExecutable) : undefined
     if (manifest && !manifest.matched)
       return { ...unavailable('运行文件与指定清单不符'), status: 'FAIL', observed: { manifest } }
@@ -321,9 +321,10 @@ export async function withHardware(
       await once(local, 'listening')
       const addr = local.address()
       if (!addr || typeof addr === 'string') throw new Error('Cannot start local SSE')
-      process.env.DEEPSEEK_API_KEY = 'local-replay'
       config.llmUrl = 'http://127.0.0.1:' + addr.port + '/v1/chat/completions'
       config.llmDialect = 'openai'
+      config.llmProfile = 'generic'
+      delete config.llmKeyEnv
       config.llmModel = 'accept-replay'
     }
     const llm = local ? 'local-sse' : isLoopbackEndpoint(config.llmUrl)
@@ -337,15 +338,15 @@ export async function withHardware(
     process.off('SIGTERM', stop)
     local?.closeAllConnections()
     local?.close()
-    if (key === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = key
   }
 }
 
 export async function openBench(run: HardwareRun, name: string, capture: boolean) {
+  const { config, voice, signal } = run
+  const key = run.llm === 'local-sse' ? 'local-replay' : llmApiKey(config)
+  if (!key) throw new Error(`在线验收缺少 ${llmKeyEnv(config)}`)
   const state = join(run.root, name)
   await mkdir(state)
-  const { config, voice, signal } = run
   const metrics = new Metrics()
   const events = new EventEmitter()
   const audit = new AuditSession(capture, state, process.env.LIVE2D_ACCEPTANCE_EVIDENCE ? join(run.root, 'audits') : undefined)
@@ -381,14 +382,14 @@ export async function openBench(run: HardwareRun, name: string, capture: boolean
   const memory = new MemoryWriter(data => saveMemory(data, state), metrics)
   const summarize = run.requestBudget ? null : run.llm === 'local-sse'
     ? async () => '本机语音回放。'
-    : makeSummarizer(process.env.DEEPSEEK_API_KEY!,
-      { url: config.llmUrl, model: config.llmModel, dialect: config.llmDialect },
+    : makeSummarizer(key, makeLlmEndpoint(config),
       () => coordinator.currentSettings, shutdown.signal)
   const context = new ContextManager(summarize, memory.schedule, {
     enabled: config.viewerProfilesEnabled, ttlDays: config.viewerProfileTtlDays, persistHistory: true,
   }, shutdown.signal)
   const coordinator: TurnCoordinator = new TurnCoordinator({
     config, runtimeDirectory: state, metrics, context, flushMemory: memory.flush,
+    getLlmKey: () => key,
     requestBudget: run.requestBudget,
     onProviderUsage: capture ? undefined : usage => events.emit('provider_usage', usage),
     tts, device, voices: [voice], initialSettings: { ...defaults(config), voice },

@@ -3,16 +3,13 @@ import { Agent as HttpsAgent, globalAgent, request as httpsRequest } from 'node:
 import { finished } from 'node:stream/promises'
 import { emotionTags, llmUrl, modelId, normalizeChunk, timing } from '../contracts/index'
 import type { Settings, StreamEvent, Usage } from '../contracts/index'
-import type { Config } from './config'
+import { chatRequest } from './ChatCompletions'
+import { chatProfile, llmToolsEnabled, type LlmEndpoint } from './LlmEndpoint'
+export type { LlmEndpoint } from './LlmEndpoint'
 import type { ChatPair, Prompt, StreamEngine } from './types'
 import { SummaryAuthError, SummaryUnavailable } from './types'
 import { parseRetryAfterMs } from './retryAfter'
-import { ToolRound, toolSchema, sumUsage, type CompletionMessage, type ModelTool } from './PluginTools'
-export type LlmEndpoint = {
-  url: string; model: string; dialect?: Config['llmDialect']
-  onProviderUsage?: (usage: object) => void
-  budget?: { remaining: number; maxTokens: number }
-}
+import { ToolRound, sumUsage, type CompletionMessage, type ModelTool } from './PluginTools'
 export type RequestTrace =
   | { type: 'request'; attempt: number }
   | { type: 'socket'; reused: boolean }
@@ -160,7 +157,7 @@ const isUnavailableHttpStatus = (status: number): boolean =>
   status === 401 || status === 403 || status === 408 || status === 429 || status >= 500
 function requestCompletion(
   url: string,
-  key: string,
+  auth: Record<string, string>,
   body: string,
   signal: AbortSignal,
   trace: TraceRequest,
@@ -206,7 +203,7 @@ function requestCompletion(
           method: 'POST',
           ...(target.protocol === 'https:' && { agent: modelAgent }),
           headers: {
-            Authorization: `Bearer ${key}`,
+            ...auth,
             'Content-Type': 'application/json',
             'Content-Length': Buffer.byteLength(body),
           },
@@ -311,11 +308,11 @@ export class LLMStreamWorker implements StreamEngine {
     throw new Error('incomplete summary stream')
   }
   stream(messages: Prompt, onTailWait?: (reason: string) => void): AsyncGenerator<StreamEvent> {
-    if (this.tools.length && this.settings.thinking === 'disabled') return this.withTools(messages, onTailWait)
+    if (this.tools.length && llmToolsEnabled(this.endpoint, this.settings.thinking)) return this.withTools(messages, onTailWait)
     return this.runStream(messages, { kind: 'turn', onTailWait })
   }
   private async *withTools(messages: Prompt, onTailWait?: (reason: string) => void): AsyncGenerator<StreamEvent> {
-    const round = new ToolRound(this.tools)
+    const round = new ToolRound(this.tools, chatProfile(this.endpoint) === 'hydrogen')
     for await (const event of this.runStream(messages, { kind: 'turn', round, onTailWait })) {
       if (event.type !== 'done' || event.finishReason !== 'tool_calls') {
         yield event
@@ -349,25 +346,9 @@ export class LLMStreamWorker implements StreamEngine {
       usage: Usage | undefined
     let responseReceived = false
     try {
-      const enabled = this.settings.thinking !== 'disabled'
-      const sampling = { temperature: this.settings.temperature, top_p: this.settings.top_p }
-      const options =
-        this.endpoint.dialect === 'openai'
-          ? sampling
-          : {
-              thinking: { type: enabled ? 'enabled' : 'disabled' },
-              ...(enabled ? { reasoning_effort: this.settings.thinking } : sampling),
-            }
-      const body = JSON.stringify({
-        model: this.endpoint.model,
-        messages,
-        stream: true,
-        stream_options: { include_usage: true },
-        ...(this.endpoint.budget && { max_tokens: this.endpoint.budget.maxTokens }),
-        ...(round ? { tools: round.tools.map(toolSchema) } : {}),
-        ...options,
-      })
-      const response = await requestCompletion(this.endpoint.url, this.key, body, this.signal, this.trace, this.endpoint.budget)
+      const auth = { Authorization: `Bearer ${this.key}` }
+      const body = chatRequest(this.endpoint, this.settings, messages, round?.tools)
+      const response = await requestCompletion(this.endpoint.url, auth, body, this.signal, this.trace, this.endpoint.budget)
       const status = response.statusCode
       if (status === undefined) throw new Error('HTTP response status missing')
       responseReceived = true

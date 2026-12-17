@@ -16,6 +16,7 @@ import {
   type WorldEvent,
 } from '../contracts/index'
 import { DEFAULT_PERSONA, loadConfig, type Config } from './config'
+import { llmApiKey, llmKeyEnv } from './LlmEndpoint'
 import { ContextManager } from './ContextManager'
 import { CosyEngine } from './CosyEngine'
 import { DanmakuClient } from './DanmakuClient'
@@ -187,12 +188,15 @@ export async function runLatencyAcceptance(options: LatencyAcceptanceOptions = {
     const { runLoopbackLatency } = await import('./acceptanceLoopback')
     return finishReport(await runLoopbackLatency(options))
   }
-  if (options.live && !process.env.DEEPSEEK_API_KEY) {
+  const liveCfg = options.live ? await loadConfig(options.configPath ?? undefined) : null
+  const key = liveCfg ? llmApiKey(liveCfg) : 'accept-replay-key'
+  if (liveCfg && !key) {
+    const env = llmKeyEnv(liveCfg)
     return finishReport({
       case: 'latency',
       status: 'INCOMPLETE',
-      observed: { reason: '缺少 DEEPSEEK_API_KEY，无法执行真实线上 LLM 验收' },
-      limit: '请提供 DEEPSEEK_API_KEY 后重测 --live，或省略 --live 运行本地编排回放基准',
+      observed: { reason: `缺少 ${env}，无法执行真实线上 LLM 验收` },
+      limit: `请提供 ${env} 后重测 --live，或省略 --live 运行本地编排回放基准`,
       evidence: options.outPath ?? null,
     })
   }
@@ -210,9 +214,6 @@ export async function runLatencyAcceptance(options: LatencyAcceptanceOptions = {
 
   let delayPreempt = true
   let mockServer: Server | null = null
-  const liveCfg = options.live ? await loadConfig(options.configPath ?? undefined) : null
-  const prevKey = process.env.DEEPSEEK_API_KEY
-  if (!options.live) process.env.DEEPSEEK_API_KEY = 'accept-replay-key'
 
   try {
     let llmUrl: string
@@ -286,6 +287,8 @@ export async function runLatencyAcceptance(options: LatencyAcceptanceOptions = {
     const baseConfig = makeReplayConfig(llmUrl, {
       llmModel,
       llmDialect,
+      llmProfile: liveCfg?.llmProfile,
+      llmKeyEnv: liveCfg?.llmKeyEnv,
       blockedWords: ['测试违禁词'],
     })
     const turnTimeoutMs = options.live ? 30_000 : 5000
@@ -334,6 +337,7 @@ export async function runLatencyAcceptance(options: LatencyAcceptanceOptions = {
 
       coordinator = new TurnCoordinator({
         config: baseConfig,
+        getLlmKey: () => key,
         runtimeDirectory: instanceDir,
         metrics,
         context,
@@ -580,8 +584,6 @@ export async function runLatencyAcceptance(options: LatencyAcceptanceOptions = {
       await warmHarness.coordinator.close()
     }
   } finally {
-    if (prevKey === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = prevKey
     if (mockServer) {
       mockServer.close()
       mockServer.closeAllConnections()

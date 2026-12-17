@@ -280,6 +280,25 @@ test('invalid tool selection never executes a call or leaks unfinished text on E
 })
 
 const prompt = [{ role: 'user', content: 'fixture' }] as const
+
+test('Chat profiles preserve generic defaults and translate disabled thinking for known models', async t => {
+  const bodies: Record<string, unknown>[] = []
+  const port = await loopback(t, async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    bodies.push(JSON.parse(body))
+    res.end(sse({ content: 'ok' }, 'stop'))
+  })
+  for (const model of ['gateway', 'gemini-4-hydrogen', 'gpt-6-luna']) {
+    const worker = new LLMStreamWorker('fixture', { ...baseSettings, thinking: 'disabled' },
+      AbortSignal.timeout(3000), { url: 'http://127.0.0.1:' + port, model, dialect: 'openai' })
+    assert.equal(await worker.summarize(prompt), 'ok')
+  }
+  assert.deepEqual(bodies.map(b => b.reasoning_effort), [undefined, 'low', 'none'])
+  assert.deepEqual(bodies.map(b => 'temperature' in b), [true, false, false])
+  assert.ok(bodies.every(b => !('thinking' in b)))
+})
+
 const sse = (delta: object, finish_reason: string | null) =>
   `data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`
 

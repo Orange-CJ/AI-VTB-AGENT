@@ -57,6 +57,16 @@ test('R06 oversized default and legacy personas round-trip without losing other 
   }
 })
 
+test('a provider key must not implicitly target the default DeepSeek URL', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'vtuber-llm-config-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, 'config.json')
+  for (const config of [{ llmKeyEnv: 'OPENAI_API_KEY' }, { llmDialect: 'openai', llmModel: 'gemini-4-hydrogen' }]) {
+    await writeFile(path, JSON.stringify(config))
+    await assert.rejects(loadConfig(path), /llmUrl/)
+  }
+})
+
 test('loadConfig defaults viewer profiles to off and validates overrides at the disk boundary', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'vtuber-config-'))
   t.after(() => rm(dir, { recursive: true, force: true }))

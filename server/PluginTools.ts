@@ -61,7 +61,10 @@ function argumentsFor(tool: ModelTool, json: string): PluginArguments | null {
   return args
 }
 
-type Call = { id: string; type: 'function'; function: { name: string; arguments: string } }
+type Call = {
+  id: string; type: 'function'; function: { name: string; arguments: string }
+  extra_content?: { google: { thought_signature: string } }
+}
 const callSlots = [0, 1, 2, 3]
 export type CompletionMessage = Message
   | { role: 'assistant'; content: string | null; tool_calls: Call[] }
@@ -72,7 +75,7 @@ export class ToolRound {
   private readonly calls = new Map<number, Call>()
   private content = ''
   private invalid = false
-  constructor(readonly tools: readonly ModelTool[]) {}
+  constructor(readonly tools: readonly ModelTool[], private readonly requireGoogleSignature = false) {}
 
   // Undefined means no accepted fragment. A placeholder is a real fragment but
   // returns false so repeated empty updates cannot renew the idle timeout.
@@ -114,7 +117,19 @@ export class ToolRound {
         return
       }
       updated.add(index)
-      const call = this.calls.get(index) ?? { id: '', type: 'function', function: { name: '', arguments: '' } }
+      const call: Call = this.calls.get(index) ?? { id: '', type: 'function', function: { name: '', arguments: '' } }
+      // Round-trip only the opaque signature, never arbitrary upstream metadata or plugin input.
+      if (this.requireGoogleSignature && record(part.extra_content) && record(part.extra_content.google)) {
+        const signature = part.extra_content.google.thought_signature
+        if (signature !== undefined) {
+          if (typeof signature !== 'string' || !signature.trim() || signature.length > 65536 ||
+              (call.extra_content && call.extra_content.google.thought_signature !== signature)) {
+            this.invalid = true
+            return
+          }
+          call.extra_content = { google: { thought_signature: signature } }
+        }
+      }
       if (part.id && call.id && call.id !== part.id) { this.invalid = true; return }
       if ((part.id && !call.id) || fn.name || fn.arguments) advanced = true
       if (typeof part.id === 'string' && part.id) call.id = part.id
@@ -144,7 +159,8 @@ export class ToolRound {
 
   async continue(messages: readonly Message[], signal: AbortSignal): Promise<CompletionMessage[]> {
     const calls = [...this.calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call)
-    if (this.invalid || !calls.length || new Set(calls.map(c => c.id)).size !== calls.length ||
+    if (this.invalid || !calls.length || (this.requireGoogleSignature && !calls[0].extra_content) ||
+        new Set(calls.map(c => c.id)).size !== calls.length ||
         calls.some(c => !/^[A-Za-z0-9_.:-]+$/u.test(c.id) || !/^[A-Za-z0-9_-]+$/u.test(c.function.name))) {
       throw new Error('invalid tool call stream')
     }

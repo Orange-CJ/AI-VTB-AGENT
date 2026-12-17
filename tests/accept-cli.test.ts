@@ -237,7 +237,8 @@ test('D02 hardware session reports failed scene restore, still restores the prof
     JSON.parse(await readFile(join(root, logFailure, 'protected-before.json'), 'utf8')))
 
   // Run the real dotenv loader with the kernel's spawn options, without opening a port or audio device.
-  const keys = ['DEEPSEEK_API_KEY', 'BILI_COOKIE', 'VTUBER_EVENT_TOKENS']
+  const keys = ['DEEPSEEK_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'LLM_API_KEY',
+    'BILI_COOKIE', 'VTUBER_EVENT_TOKENS']
   await writeFile(join(root, '.env'), keys.map(key => key + '=fixture-file').join('\n'))
   await writeFile(join(root, 'probe-kernel.mjs'), `
     import { loadDotEnv } from ${JSON.stringify(pathToFileURL(resolve('server/config.ts')).href)}

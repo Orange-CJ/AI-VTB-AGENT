@@ -21,6 +21,7 @@ import { OperatorCommands, type OperatorDeps } from './OperatorCommands'
 import type { Metrics } from './Metrics'
 import type { ContextManager, PromptSources } from './ContextManager'
 import { LLMStreamWorker, type LlmEndpoint } from './LLMStreamWorker'
+import { makeLlmEndpoint, llmToolsEnabled, llmApiKey } from './LlmEndpoint'
 import { ContentSafetyFilter } from './ContentSafety'
 import { SentenceStream } from './SentenceStream'
 import { TurnWatchdog } from './TurnWatchdog'
@@ -74,6 +75,7 @@ export interface CoordinatorDeps extends OperatorDeps {
   shutdownSignal: AbortSignal
   observe: (source: string, raw: Record<string, unknown>) => void
   auditDirectory: string | null
+  getLlmKey?: () => string | undefined
   onProviderUsage?: LlmEndpoint['onProviderUsage']
   requestBudget?: LlmEndpoint['budget']
   idleIntervalOverrideMs?: number
@@ -108,15 +110,15 @@ export class TurnCoordinator {
   private mood: Mood
   private moodAt = performance.now()
   private readonly llmEndpoint: LlmEndpoint
+  private readonly getLlmKey: () => string | undefined
   private readonly safety: ContentSafetyFilter
 
   constructor(private readonly deps: CoordinatorDeps) {
     this.queue = new ReplyQueue(deps.metrics)
     this.mood = { ...deps.initialSettings.mood_baseline }
+    this.getLlmKey = deps.getLlmKey ?? (() => llmApiKey(deps.config))
     this.llmEndpoint = {
-      url: deps.config.llmUrl,
-      model: deps.config.llmModel,
-      dialect: deps.config.llmDialect,
+      ...makeLlmEndpoint(deps.config),
       onProviderUsage: deps.onProviderUsage,
       budget: deps.requestBudget,
     }
@@ -188,7 +190,7 @@ export class TurnCoordinator {
   }
 
   get llmState(): OperatorDiagnostics['llm'] {
-    if (!process.env.DEEPSEEK_API_KEY) return 'no_key'
+    if (!this.getLlmKey()) return 'no_key'
     if (this.llmAuthBlocked) return 'auth_failed'
     if (performance.now() < this.mutedUntil) return 'cooldown'
     return this.requestPhase === 'idle' ? this.llmFailure ?? 'idle' : this.requestPhase
@@ -249,7 +251,7 @@ export class TurnCoordinator {
 
   canTriggerFiller = (id: string): boolean => {
     const triggered =
-      Boolean(process.env.DEEPSEEK_API_KEY) &&
+      Boolean(this.getLlmKey()) &&
       !this.queue.paused &&
       !this.llmAuthBlocked &&
       !this.preview &&
@@ -339,7 +341,7 @@ export class TurnCoordinator {
     if (!item) return '该条已处理或已过期'
     if (action.op === 'reply') {
       if (this.active || this.preview) return '请等当前播报结束'
-      if (this.llmAuthBlocked || !process.env.DEEPSEEK_API_KEY || performance.now() < this.mutedUntil)
+      if (this.llmAuthBlocked || !this.getLlmKey() || performance.now() < this.mutedUntil)
         return '模型暂不可用'
       this.queue.take(item)
       this.startRun(item)
@@ -402,7 +404,7 @@ export class TurnCoordinator {
     ) {
       return
     }
-    if (!this.deps.tts?.ready || !this.deps.device?.ready || !process.env.DEEPSEEK_API_KEY) {
+    if (!this.deps.tts?.ready || !this.deps.device?.ready || !this.getLlmKey()) {
       this.lastActivityAt = performance.now()
       this.resetIdleTimer()
       return
@@ -836,14 +838,15 @@ export class TurnCoordinator {
 
     try {
       if (this.llmAuthBlocked || performance.now() < this.mutedUntil) return
-      if (!process.env.DEEPSEEK_API_KEY) {
+      const key = this.getLlmKey()
+      if (!key) {
         this.deps.metrics.faults.add('llm_http')
         return
       }
       const plugins = decision.proactive ? null : this.deps.plugins
       const references = plugins ? await plugins.references(decision.selected, modelAbort.signal) : undefined
       if (modelAbort.signal.aborted) return
-      const tools = plugins && snapshot.thinking === 'disabled' ? plugins.modelTools() : []
+      const tools = plugins && llmToolsEnabled(this.llmEndpoint, snapshot.thinking) ? plugins.modelTools() : []
       const prompt = this.deps.context.assemble(
         decision.selected,
         others,
@@ -856,7 +859,7 @@ export class TurnCoordinator {
       )
       let continuing = false
       const worker = new LLMStreamWorker(
-        process.env.DEEPSEEK_API_KEY,
+        key,
         snapshot,
         modelAbort.signal,
         this.llmEndpoint,

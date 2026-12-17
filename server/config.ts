@@ -10,6 +10,7 @@ import { emotionTags, initial, llmUrl as defaultLlmUrl, modelId as defaultModelI
 import type { EmotionTag, LiveDanmakuSource, Settings, KernelTuning, StageSync } from '../contracts/index'
 import { parsePort, readConfigSource, resolveBlivechatPort } from './config-source.mjs'
 import { DEFAULT_EMOTION_GAIN_DB, DEFAULT_TARGET_RMS_DBFS } from './LoudnessNormalizer'
+import { llmKeyEnv, type ChatProfile } from './LlmEndpoint'
 
 interface CosyReference {
   prompt: string
@@ -65,6 +66,8 @@ export interface Config {
   llmUrl: string
   llmModel: string
   llmDialect?: 'deepseek' | 'openai'
+  llmProfile?: ChatProfile
+  llmKeyEnv?: 'DEEPSEEK_API_KEY' | 'LLM_API_KEY' | 'GEMINI_API_KEY' | 'OPENAI_API_KEY'
   ttsExecutable: string
   ttsModel: string
   ttsSha256: string
@@ -195,6 +198,14 @@ export async function loadConfig(localPath?: string, portOverride?: number): Pro
   c.llmModel ??= configDefaults.llmModel
   if (c.llmDialect !== 'deepseek' && c.llmDialect !== 'openai')
     throw new Error('config.llmDialect invalid')
+  if (c.llmProfile !== undefined && (c.llmDialect !== 'openai' ||
+      !['generic', 'minimal', 'hydrogen', 'luna'].includes(c.llmProfile)))
+    throw new Error('config.llmProfile requires openai and a supported profile')
+  if (c.llmKeyEnv !== undefined &&
+      !['DEEPSEEK_API_KEY', 'LLM_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY'].includes(c.llmKeyEnv))
+    throw new Error('config.llmKeyEnv invalid')
+  if (!local.llmUrl && llmKeyEnv(c) !== 'DEEPSEEK_API_KEY')
+    throw new Error('config.llmUrl required to avoid sending a provider key to the default DeepSeek endpoint')
   if (c.danmakuSource !== undefined && c.danmakuSource !== 'web' && c.danmakuSource !== 'blivechat')
     throw new Error('config.danmakuSource invalid')
   if (c.blivechatConfig !== undefined && typeof c.blivechatConfig !== 'string')
