@@ -1,9 +1,9 @@
--- Local OBS action for the isolated Cosy scene collection only.
+-- Local OBS action for a browser source with an image overlay.
 -- OBS browser source: obs-browser-plugin.cpp / "refreshnocache" -> Refresh().
 -- https://github.com/obsproject/obs-browser/blob/master/obs-browser-plugin.cpp
 -- https://docs.obsproject.com/reference-properties#c.obs_property_button_clicked
 local obs = obslua
-local collection_name = "Cosy 浏览器合成（隔离）"
+local collection_name = ""
 local scene_name = "场景"
 local browser_name = "浏览器"
 local cover_name = "刷新占位"
@@ -15,7 +15,7 @@ local active = nil
 local function default_ready_file()
     local base = script_path()
     if base == nil or base == "" then return "" end
-    return base .. "../runtime/cosy-candidate/stage-ready"
+    return base .. "../runtime/stage-ready"
 end
 
 local function read_ready_token(path)
@@ -165,14 +165,14 @@ local function on_frontend_event(event)
 end
 
 function script_description()
-    return "刷新（保画面）\n仅限「" .. collection_name .. "」。\n" ..
+    return "刷新（保画面）\n请核对场景、浏览器源和静帧源名称，可限定场景集合。\n" ..
         "把无字幕静帧「刷新占位」放在浏览器上方，默认隐藏。\n" ..
         "动作：先盖静帧，等待至少 60 ms / 两帧，再执行原生刷新，保持指定毫秒后撤下。\n" ..
         "在 设置 → 热键 绑定「刷新（保画面）」，建议 Ctrl+Alt+R。"
 end
 
 function script_defaults(settings)
-    obs.obs_data_set_default_string(settings, "collection", "Cosy 浏览器合成（隔离）")
+    obs.obs_data_set_default_string(settings, "collection", "")
     obs.obs_data_set_default_string(settings, "scene", "场景")
     obs.obs_data_set_default_string(settings, "browser", "浏览器")
     obs.obs_data_set_default_string(settings, "cover", "刷新占位")

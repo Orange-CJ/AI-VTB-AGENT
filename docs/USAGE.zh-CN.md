@@ -186,6 +186,8 @@ TTS worker 按 `LIVE2D_CUDA_BIN` 环境变量、`cudaBin` 配置项、项目内 
 - **生产前端构建**：`npm run build`（产物输出至 `web/dist`，内核直接托管）
 - **前端开发热更**：内核使用 `npm run dev -- --dev`，另开终端运行 `npm run dev --workspace web`（访问 `http://127.0.0.1:5173`）。内核默认不信任 5173 Origin，仅 `--dev` 放行。
 - **OBS 透明浏览器源**：`http://127.0.0.1:8787/?mode=obs`（配合 [tools/obs-refresh-hold.lua](../tools/obs-refresh-hold.lua) 保画面刷新时加 `&hold=1`；控制中心调整的视口与校准会通过内核实时同步至 OBS 并持久保存在 `runtime/stage-state.json`）
+  - 刷新脚本默认匹配任意场景集合中的「场景」，浏览器源名为「浏览器」。在它上方放置默认隐藏的图像源「刷新占位」。请按实际名称修改脚本设置，多个集合重名时填写「限定场景集合」。
+  - 首帧就绪标记默认为 `runtime/stage-ready`。指定了 `--runtime-dir` 时，把脚本里的标记文件改为该目录下的 `stage-ready`。留空则按固定时长保持静帧。
 - **生成同音色预载抢答语气词（Filler WAV）**：
   ```powershell
   npm run prepare:fillers -- --config config.local.json --out-dir assets/tts/fillers-cosy
