@@ -4,6 +4,8 @@ import { finished } from 'node:stream/promises'
 import { emotionTags, llmUrl, modelId, normalizeChunk, timing } from '../contracts/index'
 import type { Settings, StreamEvent, Usage } from '../contracts/index'
 import { chatRequest } from './ChatCompletions'
+import { responsesRequest, ResponsesStream } from './ResponsesStream'
+import { check, nativeJson, record, type NativeContext, type NativeHistory } from './NativeStream'
 import { chatProfile, llmToolsEnabled, type LlmEndpoint } from './LlmEndpoint'
 export type { LlmEndpoint } from './LlmEndpoint'
 import type { ChatPair, Prompt, StreamEngine } from './types'
@@ -313,7 +315,8 @@ export class LLMStreamWorker implements StreamEngine {
   }
   private async *withTools(messages: Prompt, onTailWait?: (reason: string) => void): AsyncGenerator<StreamEvent> {
     const round = new ToolRound(this.tools, chatProfile(this.endpoint) === 'hydrogen')
-    for await (const event of this.runStream(messages, { kind: 'turn', round, onTailWait })) {
+    const history: NativeHistory = []
+    for await (const event of this.runStream(messages, { kind: 'turn', round, history, onTailWait })) {
       if (event.type !== 'done' || event.finishReason !== 'tool_calls') {
         yield event
         continue
@@ -328,7 +331,7 @@ export class LLMStreamWorker implements StreamEngine {
       }
       if (this.signal.aborted) return
       // Do not offer tools again. Only the final response may finish the turn or close TTS.
-      for await (const next of this.runStream(continuation, { kind: 'turn', onTailWait })) {
+      for await (const next of this.runStream(continuation, { kind: 'turn', history, onTailWait })) {
         if (next.type === 'done' && event.usage) yield { ...next, usage: sumUsage(event.usage, next.usage) }
         else yield next
       }
@@ -338,7 +341,7 @@ export class LLMStreamWorker implements StreamEngine {
   private async *runStream(
     messages: readonly CompletionMessage[],
     policy: { kind: 'summary'; onUnavailable: (retryAfterMs: number) => void }
-      | { kind: 'turn'; round?: ToolRound; onTailWait?: (reason: string) => void }
+      | { kind: 'turn'; round?: ToolRound; history?: NativeHistory; onTailWait?: (reason: string) => void }
   ): AsyncGenerator<StreamEvent> {
     const round = policy.kind === 'turn' ? policy.round : undefined
     const onUnavailable = policy.kind === 'summary' ? policy.onUnavailable : undefined
@@ -346,8 +349,16 @@ export class LLMStreamWorker implements StreamEngine {
       usage: Usage | undefined
     let responseReceived = false
     try {
+      const ctx: NativeContext = {
+        round, history: policy.kind === 'turn' ? policy.history ?? [] : [], tools: this.tools,
+        progress: () => this.trace({ type: 'response_progress' }),
+        onUsage: policy.kind === 'turn' ? this.endpoint.onProviderUsage : undefined,
+      }
+      const { dialect } = this.endpoint
       const auth = { Authorization: `Bearer ${this.key}` }
-      const body = chatRequest(this.endpoint, this.settings, messages, round?.tools)
+      const native = dialect === 'responses' ? new ResponsesStream(ctx) : undefined
+      const body = native ? responsesRequest(this.endpoint, this.settings, messages, ctx) :
+        chatRequest(this.endpoint, this.settings, messages, round?.tools)
       const response = await requestCompletion(this.endpoint.url, auth, body, this.signal, this.trace, this.endpoint.budget)
       const status = response.statusCode
       if (status === undefined) throw new Error('HTTP response status missing')
@@ -531,10 +542,29 @@ export class LLMStreamWorker implements StreamEngine {
         }
         return events
       }
+      let eventName = ''
+      const readNative = (value: string): StreamEvent[] => {
+        const raw = nativeJson(value)
+        check(native && record(raw) && typeof raw.type === 'string' && (!eventName || eventName === raw.type))
+        const events: StreamEvent[] = []
+        for (const event of native.read(raw)) {
+          if (event.type === 'done') {
+            doneMarker = true
+            usage = event.usage
+            finishReason = event.finishReason
+            this.trace({ type: finishReason === 'tool_calls' ? 'tool_tail' : 'content_finished' })
+          } else {
+            if (event.type === 'error' && event.status !== null && isUnavailableHttpStatus(event.status))
+              onUnavailable?.(parseRetryAfterMs(undefined))
+            events.push(event)
+          }
+        }
+        return events
+      }
       // Only the opt-in tool selection request needs staging. Release a direct answer
       // at finish_reason, before the usage tail and before onTailWait closes the audio.
       const readFrame = (value: string): StreamEvent[] => {
-        const events = parse(value)
+        const events = native ? readNative(value) : parse(value)
         if (!round) return events
         const output: StreamEvent[] = []
         for (const event of events) {
@@ -588,6 +618,9 @@ export class LLMStreamWorker implements StreamEngine {
                 dataLength = 0
                 if (doneMarker || this.signal.aborted) break
               }
+              eventName = ''
+            } else if (native && line.startsWith('event:')) {
+              eventName = line.slice(6).trim()
             } else if (line.startsWith('data:')) {
               addData(line)
             }
@@ -603,7 +636,9 @@ export class LLMStreamWorker implements StreamEngine {
           }
         }
         buffer += decoder.decode()
-        if (!doneMarker && !this.signal.aborted) {
+        // EOF is not an event boundary for native streams. A partial terminal
+        // frame must never authorize a tool call.
+        if (!native && !doneMarker && !this.signal.aborted) {
           if (buffer.startsWith('data:')) addData(buffer)
           if (data.length) {
             for (const event of readFrame(data.join('\n'))) {
@@ -635,7 +670,7 @@ export class LLMStreamWorker implements StreamEngine {
           type: 'error',
           status: null,
           code: 'llm_cut',
-          message: 'stream ended without finish_reason',
+          message: native ? 'stream ended without native terminal event' : 'stream ended without finish_reason',
           retriable: true,
         }
     } catch (error) {

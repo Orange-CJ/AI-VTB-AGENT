@@ -299,6 +299,24 @@ test('Chat profiles preserve generic defaults and translate disabled thinking fo
   assert.ok(bodies.every(b => !('thinking' in b)))
 })
 
+test('native tools reject a truncated terminal, replaced final arguments', async t => {
+  const frame = (data: object) => 'data: ' + JSON.stringify(data) + '\n\n'
+  const call = { type: 'function_call', id: 'i', call_id: 'c', name: 'lookup', arguments: '{}' }
+  const done = frame({ type: 'response.completed', response: { status: 'completed', output: [call] } })
+  const empty = frame({ type: 'response.function_call_arguments.done', item_id: 'i', output_index: 0, arguments: '' })
+  let calls = 0
+  for (const [dialect, data] of [['responses', done.trimEnd()], ['responses', empty + done]] as const) {
+    const port = await loopback(t, (req, res) => { req.resume(); res.end(data) })
+    const worker = new LLMStreamWorker('fixture', baseSettings, AbortSignal.timeout(3000),
+      { url: 'http://127.0.0.1:' + port, model: 'fixture', dialect }, undefined,
+      [{ name: 'lookup', description: 'lookup', parameters: {}, async invoke() { calls++; return 'ok' } }])
+    const events = []
+    for await (const e of worker.stream(prompt)) events.push(e.type)
+    assert.deepEqual(events, ['error'])
+    assert.equal(calls, 0)
+  }
+})
+
 const sse = (delta: object, finish_reason: string | null) =>
   `data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`
 

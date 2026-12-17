@@ -65,7 +65,7 @@ export interface Config {
   keywords: string[]
   llmUrl: string
   llmModel: string
-  llmDialect?: 'deepseek' | 'openai'
+  llmDialect?: 'deepseek' | 'openai' | 'responses'
   llmProfile?: ChatProfile
   llmKeyEnv?: 'DEEPSEEK_API_KEY' | 'LLM_API_KEY' | 'GEMINI_API_KEY' | 'OPENAI_API_KEY'
   ttsExecutable: string
@@ -196,8 +196,11 @@ export async function loadConfig(localPath?: string, portOverride?: number): Pro
   c.cosyChunkTokens ??= configDefaults.cosyChunkTokens
   c.llmUrl ??= configDefaults.llmUrl
   c.llmModel ??= configDefaults.llmModel
-  if (c.llmDialect !== 'deepseek' && c.llmDialect !== 'openai')
+  if (c.llmDialect !== 'deepseek' && c.llmDialect !== 'openai' &&
+      c.llmDialect !== 'responses')
     throw new Error('config.llmDialect invalid')
+  if ((c.llmDialect === 'responses') && (!local.llmUrl || !local.llmModel))
+    throw new Error('native LLM protocols require explicit llmUrl and llmModel')
   if (c.llmProfile !== undefined && (c.llmDialect !== 'openai' ||
       !['generic', 'minimal', 'hydrogen', 'luna'].includes(c.llmProfile)))
     throw new Error('config.llmProfile requires openai and a supported profile')

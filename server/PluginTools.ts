@@ -77,6 +77,14 @@ export class ToolRound {
   private invalid = false
   constructor(readonly tools: readonly ModelTool[], private readonly requireGoogleSignature = false) {}
 
+  // Native decoders supply complete calls only. Execution still uses the same allowlist and argument validation.
+  addNativeCall(id: unknown, name: unknown, args: unknown) {
+    if (this.calls.size >= callSlots.length || typeof id !== 'string' || id.length > 128 ||
+        typeof name !== 'string' || name.length > 64 || typeof args !== 'string' || args.length > 4096)
+      throw new Error('invalid native tool call')
+    this.calls.set(this.calls.size, { id, type: 'function', function: { name, arguments: args } })
+  }
+
   // Undefined means no accepted fragment. A placeholder is a real fragment but
   // returns false so repeated empty updates cannot renew the idle timeout.
   observe(raw: unknown, structured = true): boolean | undefined {

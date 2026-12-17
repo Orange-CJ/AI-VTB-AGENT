@@ -18,6 +18,8 @@ export function makeLlmEndpoint(config: Config): LlmEndpoint {
 // No credential fallback across providers. Old configs keep their original key slot.
 export function llmKeyEnv(config: Config) {
   if (config.llmKeyEnv) return config.llmKeyEnv
+  if (config.llmDialect === 'responses')
+    return new URL(config.llmUrl).origin === 'https://api.openai.com' ? 'OPENAI_API_KEY' : 'LLM_API_KEY'
   const profile = chatProfile(makeLlmEndpoint(config))
   return profile === 'deepseek' || profile === 'generic' ? 'DEEPSEEK_API_KEY' : 'LLM_API_KEY'
 }
@@ -36,6 +38,7 @@ export function chatProfile(endpoint: LlmEndpoint): ChatProfile | 'deepseek' {
 }
 
 export function llmToolsEnabled(endpoint: LlmEndpoint, thinking: Settings['thinking']): boolean {
+  if (endpoint.dialect === 'responses') return true
   const profile = chatProfile(endpoint)
   return profile === 'hydrogen' || (profile !== 'minimal' && thinking === 'disabled')
 }
