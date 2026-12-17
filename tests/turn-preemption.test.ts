@@ -11,8 +11,7 @@ import { Metrics } from '../server/Metrics'
 import { DeviceSink } from '../server/DeviceSink'
 import { TurnCoordinator } from '../server/TurnCoordinator'
 import { baseSettings, makeDummyConfig, makeEvent } from './fixtures'
-import { writeDelta, finishStream } from './fixtures/sse'
-import { useTestKey } from './fixtures/turn'
+import { writeDelta, finishStream, useTestKey } from './fixtures/sse'
 import { setupCoordinator } from './fixtures/coordinator'
 
 test('a dropped keyword does not interrupt the active reply', async t => {

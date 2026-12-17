@@ -17,6 +17,8 @@ export async function waitForWorker<T>(pending: Promise<T>, ms: number): Promise
   }
 }
 
+export const samplePcm = Float32Array.of(0.25, -0.5)
+
 export const baseSettings: Settings = {
   revision: 0,
   mood_baseline: { valence: 0.1, arousal: 0.2 },

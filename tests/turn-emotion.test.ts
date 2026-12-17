@@ -1,25 +1,15 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { EventEmitter, once } from 'node:events'
-import { createServer, type RequestListener } from 'node:http'
+import { once } from 'node:events'
+import type { RequestListener } from 'node:http'
 import { mkdtemp, rm, readFile, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  audioFormat,
-  initial,
-  type AudioChunk,
-  type Payload,
-  type Sentence,
-  type ServerPayloads,
-  parseEmotionConfig,
-  type EmotionTag,
-} from '../contracts/index'
-import { Window } from '../server/Window'
+import { initial, parseEmotionConfig, type EmotionTag, type Payload, type ServerPayloads } from '../contracts/index'
 import { ContextManager } from '../server/ContextManager'
 import { Metrics } from '../server/Metrics'
 import { DeviceSink } from '../server/DeviceSink'
-import { TurnCoordinator, type CoordinatorDeps } from '../server/TurnCoordinator'
+import type { CoordinatorDeps } from '../server/TurnCoordinator'
 import { baseSettings, makeDummyConfig, makeEvent } from './fixtures'
 import { StandaloneWSServer } from '../server/StandaloneWSServer'
 import WebSocket from 'ws'
@@ -31,96 +21,15 @@ import { defaultCalibration } from '../web/src/calibration'
 import { Emotion } from '../web/src/layers/Emotion'
 import { Mouth } from '../web/src/layers/Mouth'
 import { writeDelta, finishStream } from './fixtures/sse'
-import { samplePcm } from './fixtures/coordinator'
+import { setupCoordinator } from './fixtures/coordinator'
 
-async function setupCoordinator(
+function setupEmotionTurn(
   t: TestContext,
   llm: RequestListener,
   device?: CoordinatorDeps['device'],
   configOverrides?: Partial<ReturnType<typeof makeDummyConfig>>
 ) {
-  const dir = await mkdtemp(join(tmpdir(), 'vtuber-p2-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  const endpoint = createServer(llm)
-  endpoint.listen(0, '127.0.0.1')
-  t.after(() => {
-    endpoint.close()
-    endpoint.closeAllConnections()
-  })
-  await once(endpoint, 'listening')
-  const address = endpoint.address()
-  assert.ok(address && typeof address === 'object')
-
-  const previousKey = process.env.DEEPSEEK_API_KEY
-  process.env.DEEPSEEK_API_KEY = 'p2-test-key'
-  t.after(() => {
-    if (previousKey === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = previousKey
-  })
-
-  const metrics = new Metrics()
-  const context = new ContextManager(async () => '')
-  const events: Payload<ServerPayloads>[] = []
-  const notices = new EventEmitter()
-  const spokenSentences: Sentence[] = []
-
-  const sink: CoordinatorDeps['device'] = device ?? {
-    ready: true,
-    pid: 0,
-    filler: () => false,
-    async submit() {
-      return true
-    },
-    async end() {
-      return true
-    },
-    async cutoff() {},
-  }
-
-  const coordinator = new TurnCoordinator({
-    config: makeDummyConfig({
-      llmUrl: `http://127.0.0.1:${address.port}/v1/chat/completions`,
-      ttsPlaybackMode: 'stream',
-      ...configOverrides,
-    }),
-    runtimeDirectory: dir,
-    metrics,
-    context,
-    tts: {
-      ready: true,
-      voice: 'bench',
-      productionRtf: 1,
-      async *synthesize(sentence: Sentence): AsyncGenerator<AudioChunk> {
-        spokenSentences.push({ ...sentence })
-        yield { samples: samplePcm, sampleRate: audioFormat.sampleRate }
-      },
-    },
-    device: sink,
-    voices: ['bench'],
-    initialSettings: { ...baseSettings },
-    initialStageState: {},
-    shutdownSignal: new AbortController().signal,
-    observe: () => {},
-    auditDirectory: null,
-  })
-  const window = new Window(metrics, coordinator.schedule, coordinator.canTriggerFiller)
-  t.after(() => {
-    window.close()
-    coordinator.close()
-  })
-  coordinator.attach(
-    {
-      publish(event) {
-        events.push(event)
-        notices.emit(event.type, event)
-      },
-      updateSettings() {},
-      updateStageState() {},
-    },
-    window
-  )
-
-  return { coordinator, metrics, events, notices, spokenSentences, window }
+  return setupCoordinator(t, llm, { device, configOverrides, context: new ContextManager(async () => '') })
 }
 
 test('P2-1: Acoustic high-frequency envelope drives bidirectional ParamMouthForm and validates wire inputs', async t => {
@@ -202,7 +111,7 @@ test('P2-1: Acoustic high-frequency envelope drives bidirectional ParamMouthForm
 
 test('P2-2: Sentence-level multi-emotion switching aligns audible FrameStore transitions and preserves safety gate', async t => {
   // Part A: Inline emotion tag cannot split or bypass ContentSafetyFilter
-  const safetyTurn = await setupCoordinator(
+  const safetyTurn = await setupEmotionTurn(
     t,
     (request, response) => {
       request.resume()
@@ -272,7 +181,7 @@ test('P2-2: Sentence-level multi-emotion switching aligns audible FrameStore tra
   t.after(() => device.close())
   await workerReady
 
-  const turn = await setupCoordinator(
+  const turn = await setupEmotionTurn(
     t,
     (request, response) => {
       request.resume()
@@ -573,7 +482,7 @@ test('R1-WS-Reconnect: Mid-turn WS reconnect keeps currently audible expression 
 })
 
 test('R1-Emoji-Split: Surrogate-pair emoji split across SSE chunks preserves inline emotion boundary with active safety filter', async t => {
-  const turn = await setupCoordinator(
+  const turn = await setupEmotionTurn(
     t,
     (request, response) => {
       request.resume()

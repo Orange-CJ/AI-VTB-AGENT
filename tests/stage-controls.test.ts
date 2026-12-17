@@ -11,48 +11,6 @@ import type { PanelContext } from '../web/src/panels/shared'
 import { RoutingStore, ThinkingStore, ViewportStore } from '../web/src/state/panelStores'
 import { baseSettings } from './fixtures'
 
-class MockElement {
-  className = ''
-  textContent = ''
-  value = ''
-  valueAsNumber = 0
-  checked = false
-  type = ''
-  min = ''
-  max = ''
-  step = ''
-  rows = 0
-  placeholder = ''
-  hidden = false
-  disabled = false
-  style = { width: '', transform: '' }
-  children: MockElement[] = []
-  listeners = new Map<string, (() => void)[]>()
-  onclick: (() => void) | null = null
-  oninput: (() => void) | null = null
-  append(...children: MockElement[]): void { this.children.push(...children) }
-  appendChild(child: MockElement): MockElement { this.append(child); return child }
-  replaceChildren(...children: MockElement[]): void { this.children = [...children] }
-  setAttribute(): void {}
-  getBoundingClientRect() { return { width: 320, height: 180, left: 0, top: 0 } }
-  addEventListener(type: string, fn: () => void): void {
-    const list = this.listeners.get(type) ?? []
-    list.push(fn)
-    this.listeners.set(type, list)
-  }
-  removeEventListener(type: string, fn: () => void): void {
-    const list = this.listeners.get(type)
-    if (!list) return
-    const index = list.indexOf(fn)
-    if (index >= 0) list.splice(index, 1)
-  }
-  dispatch(type: string): void {
-    for (const fn of this.listeners.get(type) ?? []) fn()
-    if (type === 'input' && this.oninput) this.oninput()
-    if (type === 'click' && this.onclick) this.onclick()
-  }
-}
-
 test('W1 assignCalibration preserves head/lid references so live GazeSpring and Beat pick up stiffness edits', () => {
   const cfg = defaultCalibration('model-a')
   const headRef = cfg.head
@@ -203,26 +161,11 @@ test('W3 loadStoredViewport validates bounds, guards throwing localStorage, and 
     null
   )
 
-  Object.defineProperty(globalThis, 'document', {
-    configurable: true,
-    value: { createElement: () => new MockElement() },
-  })
-  Object.defineProperty(globalThis, 'ResizeObserver', {
-    configurable: true,
-    value: class { observe() {} disconnect() {} },
-  })
-  Object.defineProperty(globalThis, 'requestAnimationFrame', {
-    configurable: true,
-    value: (cb: () => void) => { cb(); return 1 },
-  })
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
     value: mockStorage,
   })
   t.after(() => {
-    Reflect.deleteProperty(globalThis, 'document')
-    Reflect.deleteProperty(globalThis, 'ResizeObserver')
-    Reflect.deleteProperty(globalThis, 'requestAnimationFrame')
     Reflect.deleteProperty(globalThis, 'localStorage')
   })
 

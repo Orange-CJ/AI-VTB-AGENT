@@ -8,7 +8,7 @@ import { audioFormat, type AudioChunk, type Payload, type Sentence, type ServerP
 import { Metrics } from '../server/Metrics'
 import { CosyEngine, HalfBandUpsampler2x, buildCosyWorkerArgs } from '../server/CosyEngine'
 import { DeviceSink } from '../server/DeviceSink'
-import { makeDummyConfig } from './fixtures'
+import { makeDummyConfig, samplePcm } from './fixtures'
 import { loadConfig, ttsWorkerPath } from '../server/config'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -16,7 +16,6 @@ import { existsSync } from 'node:fs'
 import { SentenceStream } from '../server/SentenceStream'
 import { TTSPipeline } from '../server/TTSPipeline'
 import { type SentenceEngine } from '../server/types'
-import { samplePcm } from './fixtures/coordinator'
 
 test('P3-1: First-clause weak pause splits long opener early while short interjections merge and high RTF raises prebuffer', { timeout: 3000 }, async () => {
   // 1a) The first long clause is available before its sentence finishes streaming.

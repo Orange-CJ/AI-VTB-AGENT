@@ -1,18 +1,14 @@
-import { type TestContext } from 'node:test'
-import assert from 'node:assert/strict'
-import { EventEmitter, once } from 'node:events'
-import { createServer, type RequestListener } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import type { TestContext } from 'node:test'
+import { EventEmitter } from 'node:events'
+import type { RequestListener } from 'node:http'
 import { audioFormat, type AudioChunk, type Payload, type Sentence, type ServerPayloads } from '../../contracts/index'
 import { Window } from '../../server/Window'
 import { ContextManager } from '../../server/ContextManager'
 import { Metrics } from '../../server/Metrics'
 import { TurnCoordinator, type CoordinatorDeps } from '../../server/TurnCoordinator'
-import { baseSettings, makeDummyConfig } from '../fixtures'
-
-export const samplePcm = Float32Array.of(0.25, -0.5)
+import { baseSettings, makeDummyConfig, samplePcm } from '../fixtures'
+import { fixtureDir } from './workspace'
+import { llmEndpoint } from './sse'
 
 export async function setupCoordinator(
   t: TestContext,
@@ -23,29 +19,13 @@ export async function setupCoordinator(
     idleIntervalOverrideMs?: number
     device?: CoordinatorDeps['device']
     ttsReady?: boolean
+    context?: ContextManager
   } = {}
 ) {
-  const dir = await mkdtemp(join(tmpdir(), 'vtuber-essentials-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  const endpoint = createServer(llm)
-  endpoint.listen(0, '127.0.0.1')
-  t.after(() => {
-    endpoint.close()
-    endpoint.closeAllConnections()
-  })
-  await once(endpoint, 'listening')
-  const address = endpoint.address()
-  assert.ok(address && typeof address === 'object')
-
-  const previousKey = process.env.DEEPSEEK_API_KEY
-  process.env.DEEPSEEK_API_KEY = 'essentials-test-key'
-  t.after(() => {
-    if (previousKey === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = previousKey
-  })
-
+  const dir = await fixtureDir(t, 'vtuber-coordinator-')
+  const llmUrl = await llmEndpoint(t, llm)
   const metrics = new Metrics()
-  const context = new ContextManager(async () => '', undefined, {
+  const context = options.context ?? new ContextManager(async () => '', undefined, {
     enabled: true,
     ttlDays: 30,
     persistHistory: true,
@@ -75,7 +55,7 @@ export async function setupCoordinator(
 
   const coordinator = new TurnCoordinator({
     config: makeDummyConfig({
-      llmUrl: `http://127.0.0.1:${address.port}/v1/chat/completions`,
+      llmUrl,
       ttsPlaybackMode: 'stream',
       ...options.configOverrides,
     }),
@@ -87,7 +67,7 @@ export async function setupCoordinator(
       voice: 'bench',
       productionRtf: 1,
       async *synthesize(sentence: Sentence): AsyncGenerator<AudioChunk> {
-        spokenSentences.push(sentence)
+        spokenSentences.push({ ...sentence })
         yield { samples: samplePcm, sampleRate: audioFormat.sampleRate }
       },
     },

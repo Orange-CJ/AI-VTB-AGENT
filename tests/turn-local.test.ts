@@ -10,8 +10,8 @@ import { ContextManager } from '../server/ContextManager'
 import { Metrics } from '../server/Metrics'
 import { TurnCoordinator } from '../server/TurnCoordinator'
 import { baseSettings, makeDummyConfig, makeEvent } from './fixtures'
-import { writeDelta, finishStream } from './fixtures/sse'
-import { firstSentence, samples, deferred, useTestKey, setupTurn } from './fixtures/turn'
+import { writeDelta, finishStream, useTestKey } from './fixtures/sse'
+import { firstSentence, samples, deferred, setupTurn } from './fixtures/turn'
 
 test('TurnCoordinator PREVIEW with zero PCM output emits speak_done ok=false and ack ok=false', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vtuber-preview-zero-'))

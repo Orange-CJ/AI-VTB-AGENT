@@ -18,36 +18,6 @@ import type { PanelContext } from '../web/src/panels/shared'
 import { ModelStore } from '../web/src/state/panelStores'
 import { baseSettings, makeDummyConfig } from './fixtures'
 
-class MockElement {
-  className = ''
-  textContent = ''
-  value = ''
-  type = ''
-  min = ''
-  max = ''
-  step = ''
-  rows = 0
-  placeholder = ''
-  disabled = false
-  style = { width: '' }
-  children: MockElement[] = []
-  listeners = new Map<string, (() => void)[]>()
-  onclick: (() => void) | null = null
-  oninput: (() => void) | null = null
-  append(...children: MockElement[]): void { this.children.push(...children) }
-  appendChild(child: MockElement): MockElement { this.append(child); return child }
-  addEventListener(type: string, fn: () => void): void {
-    const list = this.listeners.get(type) ?? []
-    list.push(fn)
-    this.listeners.set(type, list)
-  }
-  dispatch(type: string): void {
-    for (const fn of this.listeners.get(type) ?? []) fn()
-    if (type === 'input' && this.oninput) this.oninput()
-    if (type === 'click' && this.onclick) this.onclick()
-  }
-}
-
 async function createModelFixtures(root: string) {
   const goodDir = join(root, 'models', 'good')
   await mkdir(join(goodDir, 'textures'), { recursive: true })
@@ -229,17 +199,6 @@ test('P1 & P2-2 validateModelAssets and TurnCoordinator reject broken models and
 })
 
 test('P1 Live2DHost.load keeps existing model intact on fetch error and Model panel displays result', async t => {
-  const created: MockElement[] = []
-  Object.defineProperty(globalThis, 'document', {
-    configurable: true,
-    value: {
-      createElement: () => {
-        const el = new MockElement()
-        created.push(el)
-        return el
-      },
-    },
-  })
   Object.defineProperty(globalThis, 'location', {
     configurable: true,
     value: { origin: 'http://127.0.0.1:8787' },
@@ -248,7 +207,6 @@ test('P1 Live2DHost.load keeps existing model intact on fetch error and Model pa
   globalThis.fetch = (async () => new Response('missing', { status: 404 })) as typeof fetch
   t.after(() => {
     globalThis.fetch = origFetch
-    Reflect.deleteProperty(globalThis, 'document')
     Reflect.deleteProperty(globalThis, 'location')
   })
 

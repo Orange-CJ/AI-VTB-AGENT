@@ -1,32 +1,23 @@
-import { type TestContext } from 'node:test'
-import assert from 'node:assert/strict'
+import type { TestContext } from 'node:test'
 import { EventEmitter, once } from 'node:events'
-import { createServer, type RequestListener } from 'node:http'
+import type { RequestListener } from 'node:http'
 import { audioFormat, type AudioChunk, type Payload, type Sentence, type ServerPayloads } from '../../contracts/index'
 import { Window } from '../../server/Window'
 import { ContextManager } from '../../server/ContextManager'
 import { Metrics } from '../../server/Metrics'
 import { TurnCoordinator, type CoordinatorDeps } from '../../server/TurnCoordinator'
-import { baseSettings, makeDummyConfig, makeEvent } from '../fixtures'
+import { baseSettings, makeDummyConfig, makeEvent, samplePcm } from '../fixtures'
+import { llmEndpoint } from './sse'
 
 export const firstSentence = '欢迎你来到直播间。'
 export const secondSentence = '今天我们聊点新的。'
 export const longSentence = '欢迎你来到直播间，今晚我们先和大家打个招呼，再一起聊聊最近发生的趣事。'
-export const samples = Float32Array.of(0.25, -0.5)
+export const samples = samplePcm
 
 export function deferred() {
   let resolve!: () => void
   const promise = new Promise<void>(done => { resolve = done })
   return { promise, resolve }
-}
-
-export function useTestKey(t: TestContext) {
-  const key = process.env.DEEPSEEK_API_KEY
-  process.env.DEEPSEEK_API_KEY = 'turn-test-key'
-  t.after(() => {
-    if (key === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = key
-  })
 }
 
 export async function setupTurn(
@@ -47,16 +38,7 @@ export async function setupTurn(
     shutdownSignal?: AbortSignal
   } = {}
 ) {
-  const endpoint = createServer(llm)
-  endpoint.listen(0, '127.0.0.1')
-  t.after(() => {
-    endpoint.close()
-    endpoint.closeAllConnections()
-  })
-  await once(endpoint, 'listening')
-  const address = endpoint.address()
-  assert.ok(address && typeof address === 'object')
-  useTestKey(t)
+  const llmUrl = await llmEndpoint(t, llm)
   const metrics = new Metrics()
   const context = new ContextManager(async () => '', undefined, { enabled: true, ttlDays: 30 })
   const events: Payload<ServerPayloads>[] = []
@@ -85,7 +67,7 @@ export async function setupTurn(
   })
   const coordinator = new TurnCoordinator({
     config: makeDummyConfig({
-      llmUrl: 'http://127.0.0.1:' + address.port + '/v1/chat/completions',
+      llmUrl,
       ttsPlaybackMode: options.ttsPlaybackMode ?? 'stream',
       blockedWords: options.blockedWords ?? [],
       ...(options.blockedReply !== undefined && { blockedReply: options.blockedReply }),
