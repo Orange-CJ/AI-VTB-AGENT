@@ -85,7 +85,10 @@ test('loadConfig defaults to cosy, rejects vox/DSP, and tolerates legacy fields'
   await writeFile(path, '{}')
   const defaults = await loadConfig(path)
   assert.equal(defaults.ttsEngine, 'cosy')
-  assert.ok(defaults.cosyPrompt.length > 0)
+  const example = JSON.parse(await readFile('config.example.json', 'utf8'))
+  for (const key of ['ttsModel', 'ttsSha256', 'cosyPrompt'] as const)
+    assert.equal(defaults[key], example[key], key)
+  assert.equal(defaults.python, process.platform === 'win32' ? example.python : 'python')
 
   await writeFile(path, '{"ttsEngine":"vox"}')
   await assert.rejects(loadConfig(path), /ttsEngine/u)
@@ -105,6 +108,24 @@ test('loadConfig defaults to cosy, rejects vox/DSP, and tolerates legacy fields'
   )
   const legacy = await loadConfig(path)
   assert.equal(legacy.ttsEngine, 'cosy')
+})
+
+test('loadConfig reads a UTF-8 BOM and normalizes PowerShell SHA-256 without changing custom paths', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'vtuber-config-sha-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, 'config.json')
+  const digest = 'aB13'.repeat(16)
+  const input = { ttsSha256: '  ' + digest + '\r\n', ttsModel: 'custom.gguf', python: 'python', port: 19191 }
+  await writeFile(path, '\uFEFF' + JSON.stringify(input))
+  const config = await loadConfig(path)
+  assert.equal(config.ttsSha256, digest.toLowerCase())
+  assert.equal(config.ttsModel, input.ttsModel)
+  assert.equal(config.python, input.python)
+  assert.equal(config.port, input.port)
+  for (const ttsSha256 of [null, 42, 'g'.repeat(64), digest.slice(1), digest + '0']) {
+    await writeFile(path, JSON.stringify({ ttsSha256 }))
+    await assert.rejects(loadConfig(path), /config\.ttsSha256/u)
+  }
 })
 
 test('loadConfig validates room and voiceId at the disk boundary', async t => {

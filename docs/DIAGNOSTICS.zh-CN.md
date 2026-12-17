@@ -56,5 +56,5 @@
 | L3 | 涉及原生、桌面、渲染或音频 | 按涉及的链路使用独立 runtime、临时 profile 和端口。真实程序、设备回报、回环和 OBS 录制分别记录。跳过的硬件项不能作为已通过。 |
 
 - [原生 CLI 测试](../tests/tts-performance.test.ts)默认找本地构建。设置 `COSY_WORKER_EXE` 可指定候选，缺文件时测试会失败。
-- [原生推理协议测试](../tests/cosy-native-protocol.test.ts)默认跳过。准备 GPU、权重、参考音频和依赖 DLL，设置 `COSY_NATIVE_TEST_EXE` 后运行 `node --import tsx --test tests/cosy-native-protocol.test.ts`。使用[公开 F16 权重](USAGE.zh-CN.md#准备语音权重和参考音色)时，用 `COSY_NATIVE_TEST_CONFIG` 指向隔离配置，并通过 `COSY_NATIVE_TEST_VOICE` 指定带 `happy` 参考文件的测试音色，默认 ID 为 `sample`。省略配置时，测试会查找旧版自转模型 `Cosy3-F16-F32HiFT.gguf`。缺少默认 CUDA 目录时设置 `LIVE2D_CUDA_BIN`。参考不同会影响语音长度与回归结果。
+- [原生推理协议测试](../tests/cosy-native-protocol.test.ts)默认跳过。准备 GPU、权重、参考音频和依赖 DLL，设置 `COSY_NATIVE_TEST_EXE` 后运行 `node --import tsx --test tests/cosy-native-protocol.test.ts`。默认读取 `config.example.json` 中的[公开 F16 权重和参考音色](USAGE.zh-CN.md#准备语音权重和参考音色)。如需额外验证静音过滤，设置 `COSY_NATIVE_TEST_CONFIG` 指向隔离配置，并通过 `COSY_NATIVE_TEST_VOICE` 指定带 `happy` 参考文件的测试音色，默认 ID 为 `sample`。缺少默认 CUDA 目录时设置 `LIVE2D_CUDA_BIN`。参考不同会影响语音长度与回归结果。
 - [隔离验收](USAGE.zh-CN.md#隔离首声和长稳验收)覆盖候选清单、设备和回环。真实直播还需单独核对房间输入、远端回复和录制。

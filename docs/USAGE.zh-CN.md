@@ -27,7 +27,7 @@ if (-not (Test-Path -LiteralPath config.local.json)) {
 
 **桌面端单独准备 Electron。** `npm ci` 安装的 Electron 44.9.1 包可能还没有桌面程序。需要桌面时，在联网准备阶段手动执行 `node -p "require('electron')"`，这条命令会在程序缺失时下载并解压，成功后返回可执行文件路径。只检查本机文件可用 `Test-Path -LiteralPath node_modules/electron/dist/electron.exe -PathType Leaf`。启动脚本发现缺件会报错退出，不会下载。
 
-示例配置使用项目根目录的 `.venv/Scripts/python.exe`。已有配置若仍写着 `"python": "python"`，内核会按 PATH 查找解释器。请核对配置所指的环境是否装有对应模块。项目不会自动切换解释器。
+Windows 下省略 `python` 时使用项目根目录的 `.venv/Scripts/python.exe`，与示例一致。已有配置若仍写着 `"python": "python"`，内核会按 PATH 查找解释器。请核对配置所指的环境是否装有对应模块。项目不会自动切换解释器。
 
 Python 环境锁文件位于 `workers/requirements.lock.txt`（设备/弹幕环境）和 `workers/cosy-requirements.lock.txt`（历史 Cosy Python 环境）；分别在对应隔离环境用 `python -m pip install -r <锁文件路径>` 恢复，不能混装。当前 Cosy native worker 不需要恢复完整历史 Python 环境。
 
@@ -78,7 +78,7 @@ $hash = Get-FileHash -LiteralPath $example.ttsModel -Algorithm SHA256 -ErrorActi
 if ($hash.Hash -ne $example.ttsSha256) { throw "主模型校验失败，请核对下载版本和文件完整性" }
 ```
 
-已有 `config.local.json` 时，改用这份权重请从示例同时复制 `ttsModel` 和 `ttsSha256`。旧配置中的 `Cosy3-F16-F32HiFT.gguf` 是另行转换的版本，哈希不同。校验失败时请勿直接用本机算出的哈希覆盖示例值。
+省略 `ttsModel` 和 `ttsSha256` 时，内核使用示例中的公开 F16 权重和哈希。更换权重时请同时更新两项。哈希支持 64 位十六进制的大小写和首尾空白。旧版 `Cosy3-F16-F32HiFT.gguf` 的哈希不同，校验失败时请核对来源和版本，勿直接用本机算出的哈希覆盖示例值。
 
 **用自己的录音制作 `reference.gguf`**
 

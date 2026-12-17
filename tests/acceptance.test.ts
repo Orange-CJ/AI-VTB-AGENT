@@ -245,7 +245,7 @@ test('doctor rejects a non-GGUF model even with matching SHA and checks only the
   await writeFile(prompt, 'GGUF')
   const config = makeDummyConfig({
     python: join(dir, 'missing'), ttsExecutable: join(dir, 'unused'), cosyBackend: 'CPU',
-    ttsModel: model, ttsSha256: createHash('sha256').update('{}').digest('hex'), cosyPrompt: prompt,
+    ttsModel: model, ttsSha256: createHash('sha256').update('{}').digest('hex').toUpperCase(), cosyPrompt: prompt,
     cosyVoices: [{ id: 'alt', prompt, instruction: '测试', emotions: { happy: { prompt, instruction: '开心' } } }],
   })
   await writeFile(configPath, JSON.stringify(config))

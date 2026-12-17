@@ -111,7 +111,7 @@ const configDefaults: Omit<Config, 'port' | 'blivechatPort'> = {
   cosyDiffusionSteps: 10,
   cosyThreads: 4,
   cosyChunkTokens: 25,
-  python: 'python',
+  python: process.platform === 'win32' ? '.venv/Scripts/python.exe' : 'python',
   room: '',
   mentions: ['小星', '主播'],
   keywords: ['为什么', '请问'],
@@ -119,8 +119,8 @@ const configDefaults: Omit<Config, 'port' | 'blivechatPort'> = {
   llmModel: defaultModelId,
   llmDialect: 'deepseek',
   ttsExecutable: 'build/cosy-native/bin/cosy-worker.exe',
-  ttsModel: 'assets/tts/cosy/Cosy3-F16-F32HiFT.gguf',
-  ttsSha256: 'de1e0a8a9a1c669d09d2d1624d1c590669fb91e79298873f553ff433a42bf504',
+  ttsModel: 'assets/tts/cosy/CosyVoice3-2512_F16.gguf',
+  ttsSha256: '66f77746c066c6144ad48deae30c06b38a98bec2835aeb5bfe827b70c9254c24',
   voiceId: 'bench',
   viewerProfilesEnabled: false,
   viewerProfileTtlDays: initial.viewerProfileTtlDays,
@@ -239,6 +239,9 @@ export async function loadConfig(localPath?: string, portOverride?: number): Pro
     'modelUrl',
   ] as const)
     if (typeof c[key] !== 'string') throw new Error(`config.${key} must be string`)
+  c.ttsSha256 = c.ttsSha256.trim().toLowerCase()
+  if (c.ttsSha256 && !/^[0-9a-f]{64}$/u.test(c.ttsSha256))
+    throw new Error('config.ttsSha256 must be a 64-digit SHA-256 hex digest')
   if (c.modelUrl && decodeModelPath(c.modelUrl) === null) throw new Error('config.modelUrl invalid')
   c.persona = upgradeLegacyPersona(c.persona)
   if (c.room !== '' && !/^[1-9]\d{0,14}$/u.test(c.room)) {

@@ -7,7 +7,6 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { loadConfig, ttsWorkerPath } from '../server/config'
 import { buildCosyWorkerArgs } from '../server/CosyEngine'
-import { makeDummyConfig } from './fixtures'
 
 // Explicit opt-in: the native worker loads the real GGUF model on CUDA.
 const executable = process.env.COSY_NATIVE_TEST_EXE
@@ -15,11 +14,12 @@ test('native Cosy rejects bad frames, frees cancelled slots and reuses the same 
   skip: !executable, timeout: 90000,
 }, async t => {
   const exe = resolve(executable!)
-  const config = process.env.COSY_NATIVE_TEST_CONFIG ? await loadConfig(process.env.COSY_NATIVE_TEST_CONFIG) : undefined
-  const args = config ? buildCosyWorkerArgs(config) : ['assets/tts/cosy/Cosy3-F16-F32HiFT.gguf', 'assets/tts/cosy/reference.gguf']
+  const configPath = process.env.COSY_NATIVE_TEST_CONFIG
+  const config = await loadConfig(configPath || 'config.example.json')
+  const args = buildCosyWorkerArgs(config)
   const child = spawn(exe, args, {
     windowsHide: true,
-    env: { ...process.env, PATH: ttsWorkerPath(config ?? makeDummyConfig(), dirname(exe)) },
+    env: { ...process.env, PATH: ttsWorkerPath(config, dirname(exe)) },
   })
   const closed = once(child, 'close')
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill() })
@@ -110,7 +110,7 @@ test('native Cosy rejects bad frames, frees cancelled slots and reuses the same 
   }
   send('synth', 10)
   const samples = await drain(10)
-  if (config) {
+  if (configPath) {
     // At seed 20261113 the first 28 draws include six suppressed silence tokens.
     // The pre-fix worker incorrectly ended this utterance after 22 tokens (880 ms).
     const ref = config.cosyVoices?.find(v => v.id === (process.env.COSY_NATIVE_TEST_VOICE || 'sample'))?.emotions?.happy
