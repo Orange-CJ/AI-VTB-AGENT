@@ -28,8 +28,8 @@ import { shutdownMs } from '../contracts/shutdown.mjs'
 const WS_OPERATOR_SUBPROTOCOL = 'vtuber.v1'
 const WS_SESSION_PROTOCOL_PREFIX = 'vtuber-session.'
 const SERVICE = 'local-live2d-vtuber'
-const PROD_CSP =
-  "default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+const productionCsp = (port: number) =>
+  `default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}; frame-ancestors 'none'; object-src 'none'; base-uri 'self'`
 const equal = (a: string, b: string): boolean =>
   Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -369,7 +369,7 @@ export class StandaloneWSServer {
   private async route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Cache-Control', 'no-store')
-    if (!this.options.dev) res.setHeader('Content-Security-Policy', PROD_CSP)
+    if (!this.options.dev) res.setHeader('Content-Security-Policy', productionCsp(this.port))
     if (!this.trusted(req)) {
       res.writeHead(403)
       res.end()

@@ -140,7 +140,10 @@ test('desktop verifies genuine kernel proofs and attaches without consuming the 
   assert.deepEqual(files, ['desktop-token'])
   const response = await fetch(origin + '/metrics', { headers: { Authorization: `Bearer ${sessionToken}` } })
   assert.equal(response.status, 200)
-  assert.match(response.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/)
+  const csp = response.headers.get('content-security-policy') ?? ''
+  assert.match(csp, /frame-ancestors 'none'/)
+  assert.equal(csp.split('; ').find(rule => rule.startsWith('connect-src ')),
+    `connect-src 'self' ws://127.0.0.1:${server.boundPort} ws://localhost:${server.boundPort}`)
   assert.equal((await fetch(origin + '/session', { method: 'POST', body: operator })).status, 200)
   assert.equal((await probeKernelHealth(fetch, origin, { nonce })).proofs.operator, undefined)
 })
