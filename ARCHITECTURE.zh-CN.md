@@ -12,7 +12,7 @@
 | 流式正文 | [TurnTextStream](server/TurnTextStream.ts) 拆出表情标记，按[内容过滤](server/ContentSafety.ts)放行的前缀同步字幕、表情和[分句](server/SentenceStream.ts)。思考片段只发给操作员。 |
 | 语音 | [TTSPipeline](server/TTSPipeline.ts) 管理合成和缓冲。[CosyEngine](server/CosyEngine.ts) 连接[原生 Worker](workers/cosy-worker.cpp)。[DeviceSink](server/DeviceSink.ts) 把音频提交给[设备进程](workers/device.py)。 |
 | 回执 | [PlaybackSession](server/PlaybackSession.ts) 跟踪设备提交、起播、结束与打断。要确认一段已播完，需看到后续片段已到起播时刻，或当前播放正常结束。已发字幕与已确认播出分开记录。 |
-| 表现 | [WS 服务](server/StandaloneWSServer.ts) 分发舞台事件与操作员状态。[舞台控制器](web/src/stageController.ts) 同步模型、视口和校准。[Live2DHost](web/src/Live2DHost.ts) 按设备包络、情绪和各动作层更新角色。 |
+| 表现 | [WS 服务](server/StandaloneWSServer.ts) 分发舞台事件与操作员状态。[OperatorCommands](server/OperatorCommands.ts) 处理操作台命令、配置写入与回执。[舞台控制器](web/src/stageController.ts) 同步模型、视口和校准。[Live2DHost](web/src/Live2DHost.ts) 按设备包络、情绪和各动作层更新角色。 |
 
 接口以 [contracts](contracts/index.ts) 为准。变更事件时同时检查发送方、角色权限、重连快照和前端订阅者。换模型时需要同时验证本机试用、正式提交、失败回退和晚到的 OBS 快照。
 

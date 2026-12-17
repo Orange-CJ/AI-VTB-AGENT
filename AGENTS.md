@@ -22,7 +22,8 @@
 | 模型请求、工具续轮、超时 | `server/LLMStreamWorker.ts`、`server/TurnWatchdog.ts` | `tests/turn-watchdog.test.ts`、`tests/turn-tools.test.ts`、`tests/turn-stream.test.ts` |
 | 流式正文、表情与过滤 | `server/TurnTextStream.ts`、`server/ContentSafety.ts`、`server/SentenceStream.ts` | `tests/turn-emotion.test.ts`、`tests/turn-safety.test.ts`、`tests/sentence.test.ts` |
 | 合成、播放回执 | `server/TTSPipeline.ts`、`server/PlaybackSession.ts`、`server/DeviceSink.ts` | `tests/tts.test.ts`、`tests/device.test.ts`、`tests/turn.test.ts` |
-| 操作台、舞台与 OBS | `server/StandaloneWSServer.ts`、`web/src/stageController.ts`、`web/src/Live2DHost.ts` | `tests/ws.test.ts`、`tests/stage-sync.test.ts`、`tests/stage-transitions.test.ts` |
+| 操作台命令与持久化 | `server/OperatorCommands.ts`、`server/StandaloneWSServer.ts` | `tests/turn-commands.test.ts`、`tests/memory-and-revocation.test.ts`、`tests/ws.test.ts` |
+| 舞台与 OBS | `server/StandaloneWSServer.ts`、`web/src/stageController.ts`、`web/src/Live2DHost.ts` | `tests/ws.test.ts`、`tests/stage-sync.test.ts`、`tests/stage-transitions.test.ts` |
 | 本地插件 | `contracts/plugin.ts`、`server/PluginHost.ts`、`server/PluginRPC.ts` | `tests/plugin-host.test.ts`、`tests/plugin-hooks.test.ts` |
 
 内核从 [server/main.ts](server/main.ts) 组装各模块。跨进程改动先顺着[一条弹幕的处理路径](ARCHITECTURE.zh-CN.md)找到两端。

@@ -5,7 +5,6 @@ import type {
   DemoReply,
   DemoRequest,
   EmotionTag,
-  LiveDanmakuSource,
   Mood,
   OperatorDiagnostics,
   OperatorStatus,
@@ -17,8 +16,8 @@ import type {
   StageSync,
   TurnMetrics,
 } from '../contracts/index'
-import { saveSettings, saveStageState, type Config } from './config'
-import { validateModelAssets, type ModelAssetValidation } from './modelAssets'
+import type { Config } from './config'
+import { OperatorCommands, type OperatorDeps } from './OperatorCommands'
 import type { Metrics } from './Metrics'
 import type { ContextManager, PromptSources } from './ContextManager'
 import { LLMStreamWorker, type LlmEndpoint } from './LLMStreamWorker'
@@ -65,33 +64,24 @@ interface LocalPlayback {
   emotion: EmotionTag
 }
 
-export interface CoordinatorDeps {
+export interface CoordinatorDeps extends OperatorDeps {
   config: Config
-  runtimeDirectory: string
   metrics: Metrics
   context: ContextManager
   plugins?: Pick<PluginHost, 'references' | 'modelTools'> | null
-  flushMemory?: () => Promise<boolean>
   tts: TtsWorker
   device: PlaybackDevice
-  voices: string[]
-  initialSettings: Settings
-  initialStageState: StageSync
   shutdownSignal: AbortSignal
   observe: (source: string, raw: Record<string, unknown>) => void
   auditDirectory: string | null
   onProviderUsage?: LlmEndpoint['onProviderUsage']
   requestBudget?: LlmEndpoint['budget']
-  validateModelUrl?: (modelUrl: string) => Promise<ModelAssetValidation>
-  switchDanmakuSource?: (source: LiveDanmakuSource) => Promise<void>
-  controlBlivechatHost?: (action: 'start' | 'stop') => Promise<string>
   idleIntervalOverrideMs?: number
 }
 
 /** Coordinates turn scheduling, mood decay, LLM->TTS->Device streaming, operator commands, and demo mode. */
 export class TurnCoordinator {
-  private settings: Settings
-  private stageState: StageSync
+  private readonly commands: OperatorCommands
   private hub!: Pick<StandaloneWSServer, 'publish' | 'updateSettings' | 'updateStageState'>
   private window!: Window
   private readonly queue: ReplyQueue
@@ -112,7 +102,6 @@ export class TurnCoordinator {
   private pendingCutoff: Promise<void> | null = null
   private pendingTimer: ReturnType<typeof setTimeout> | null = null
   private idleTimer: ReturnType<typeof setTimeout> | null = null
-  private discussionStartedAt = 0
   private closed = false
   private lastActivityAt = performance.now()
   private idleTopicIndex = 0
@@ -123,8 +112,6 @@ export class TurnCoordinator {
 
   constructor(private readonly deps: CoordinatorDeps) {
     this.queue = new ReplyQueue(deps.metrics)
-    this.settings = deps.initialSettings
-    this.stageState = deps.initialStageState
     this.mood = { ...deps.initialSettings.mood_baseline }
     this.llmEndpoint = {
       url: deps.config.llmUrl,
@@ -134,6 +121,28 @@ export class TurnCoordinator {
       budget: deps.requestBudget,
     }
     this.safety = new ContentSafetyFilter(deps.config?.blockedWords ?? [])
+    this.commands = new OperatorCommands(deps, {
+      emit: (event, audience) => this.emit(event, audience),
+      updateSettings: settings => this.hub.updateSettings(settings),
+      updateStageState: (state, requestId) => this.hub.updateStageState(state, requestId),
+      shuttingDown: () => this.shuttingDown,
+      interrupt: clear => this.operatorInterrupt(clear),
+      controlQueue: action => {
+        const error = this.controlQueue(action)
+        if (error !== null) this.publishOperatorStatus()
+        return error
+      },
+      canPreview: voice => this.active === null && !this.preview &&
+        deps.tts.ready && deps.device.ready && deps.voices.includes(voice),
+      preview: voice => this.playLocal(randomUUID(), '你好，这是当前音色的试听。', voice, 'neutral'),
+      memoryChanged: op => {
+        if (this.active?.promptSources?.invalidatedBy(op)) this.invalidatePrompt()
+      },
+      settingsChanged: () => {
+        this.lastActivityAt = performance.now()
+        this.resetIdleTimer()
+      },
+    })
   }
 
   private get pending(): Decision | null { return this.queue.head }
@@ -167,11 +176,11 @@ export class TurnCoordinator {
   }
 
   get currentSettings(): Settings {
-    return this.settings
+    return this.commands.settings
   }
 
   get currentStageState(): StageSync {
-    return this.stageState
+    return this.commands.stageState
   }
 
   get pendingCount(): number {
@@ -229,7 +238,7 @@ export class TurnCoordinator {
         type: 'control',
         id,
         ...this.getMood(),
-        mood_baseline: this.settings.mood_baseline,
+        mood_baseline: this.currentSettings.mood_baseline,
         emotion_tag: emotion,
         gaze_target: 'camera',
         half_life_ms: initial.halfLifeMs,
@@ -256,7 +265,7 @@ export class TurnCoordinator {
   private getMood(): Mood {
     const now = performance.now()
     const q = Math.exp((-Math.LN2 * (now - this.moodAt)) / initial.halfLifeMs)
-    const base = this.settings.mood_baseline
+    const base = this.currentSettings.mood_baseline
     this.mood = {
       valence: base.valence + (this.mood.valence - base.valence) * q,
       arousal: base.arousal + (this.mood.arousal - base.arousal) * q,
@@ -353,7 +362,7 @@ export class TurnCoordinator {
   resetIdleTimer(): void {
     this.clearIdleTimer()
     if (
-      this.settings.idleTalkEnabled !== true ||
+      this.currentSettings.idleTalkEnabled !== true ||
       this.queue.paused ||
       this.shuttingDown ||
       this.llmAuthBlocked ||
@@ -368,7 +377,7 @@ export class TurnCoordinator {
     }
     const intervalMs =
       this.deps.idleIntervalOverrideMs ??
-      Math.max(30, Math.min(600, this.settings.idleTalkIntervalSec ?? 75)) * 1000
+      Math.max(30, Math.min(600, this.currentSettings.idleTalkIntervalSec ?? 75)) * 1000
     const dueAt = Math.max(this.lastActivityAt + intervalMs, this.mutedUntil)
     const delay = Math.max(50, dueAt - performance.now())
     this.idleTimer = setTimeout(() => {
@@ -380,7 +389,7 @@ export class TurnCoordinator {
 
   private triggerIdleTurn(): void {
     if (
-      this.settings.idleTalkEnabled !== true ||
+      this.currentSettings.idleTalkEnabled !== true ||
       this.queue.paused ||
       this.shuttingDown ||
       this.llmAuthBlocked ||
@@ -622,7 +631,7 @@ export class TurnCoordinator {
       type: 'control',
       id,
       ...this.getMood(),
-      mood_baseline: this.settings.mood_baseline,
+      mood_baseline: this.currentSettings.mood_baseline,
       emotion_tag: emotion,
       gaze_target: 'camera',
       half_life_ms: initial.halfLifeMs,
@@ -725,10 +734,10 @@ export class TurnCoordinator {
     }
     turn.abort.signal.addEventListener('abort', cancelModel, { once: true })
 
-    const snapshot: Settings = structuredClone(this.settings)
+    const snapshot: Settings = structuredClone(this.currentSettings)
     // A queue pause or plugin filter can span a topic change. Still answer the
     // selected message, but don't seed the new discussion with the old window.
-    const currentWindow = decision.arrived >= this.discussionStartedAt
+    const currentWindow = decision.arrived >= this.commands.discussionStartedAt
     const others = currentWindow ? decision.others : []
     if (
       snapshot.longQuestionLow &&
@@ -1045,222 +1054,8 @@ export class TurnCoordinator {
     }
   }
 
-  handleCommand = async (frame: ClientFrame, admittedByHub = false): Promise<void | { writeError: unknown }> => {
-    if (frame.type === 'PONG') return
-    if (frame.type === 'BARGE_IN') {
-      await this.operatorInterrupt(frame.scope !== 'current')
-      return
-    }
-    const ack = (ok: boolean, message: string) => {
-      this.emit(
-        { type: 'ack', requestId: frame.requestId, ok, revision: this.settings.revision, message },
-        'operator'
-      )
-    }
-    const canDrainDuringShutdown =
-      admittedByHub &&
-      (frame.type === 'STAGE_SYNC' ||
-        frame.type === 'SETTINGS_SET' ||
-        (frame.type === 'MEMORY_OP' && frame.op !== 'flush_summary') ||
-        (frame.type === 'MOOD_SET' && frame.op === 'write'))
-    if (this.shuttingDown && !canDrainDuringShutdown && !(frame.type === 'MOOD_SET' && frame.op === 'read')) {
-      ack(false, '服务正在关闭')
-      return
-    }
-    if (frame.type === 'QUEUE_CONTROL') {
-      const error = this.controlQueue(frame)
-      if (error !== null) this.publishOperatorStatus()
-      ack(error === null, error ?? '队列已更新')
-      return
-    }
-    if (frame.type === 'STAGE_SYNC') {
-      const previousModel = this.stageState.modelUrl || this.deps.config.modelUrl || 'default'
-      if (frame.modelUrl !== undefined) {
-        if (frame.modelUrl === '') {
-          ack(false, '模型路径不能为空')
-          return
-        }
-        const validate = this.deps.validateModelUrl ?? (url => validateModelAssets(url))
-        const validation = await validate(frame.modelUrl)
-        if (!validation.ok) {
-          ack(false, `模型不可用：${validation.reason}`)
-          return
-        }
-      }
-      const targetModel = frame.modelUrl ?? previousModel
-      if (
-        frame.viewport !== undefined &&
-        frame.viewportModelId !== undefined &&
-        frame.viewportModelId !== targetModel
-      ) {
-        ack(false, '模型已切换，已忽略过期视口更新')
-        return
-      }
-      if (frame.calibration !== undefined && frame.calibration.modelId !== targetModel) {
-        ack(false, '模型已切换，已忽略过期校准更新')
-        return
-      }
-      const nextStage: StageSync = {
-        ...this.stageState,
-        ...(frame.viewport !== undefined ? { viewport: frame.viewport } : {}),
-        ...(frame.calibration !== undefined ? { calibration: frame.calibration } : {}),
-        ...(frame.modelUrl !== undefined ? { modelUrl: frame.modelUrl } : {}),
-      }
-      const nextModel = nextStage.modelUrl || this.deps.config.modelUrl || 'default'
-      if (nextModel !== previousModel) {
-        if (frame.calibration === undefined && nextStage.calibration?.modelId !== nextModel) delete nextStage.calibration
-        if (frame.viewport === undefined) delete nextStage.viewport
-      }
-      try {
-        const persisted = nextStage.viewport && !nextStage.modelUrl
-          ? { ...nextStage, viewportModelId: nextModel }
-          : nextStage
-        await saveStageState(persisted, this.deps.runtimeDirectory)
-        this.deps.metrics.clearFaultSource('config_io', 'stage_state_save')
-        this.deps.metrics.clearFaultSource('config_io', 'stage_state_load')
-      } catch (error) {
-        this.deps.metrics.setFaultSource('config_io', 'stage_state_save')
-        console.error('stage-state.save', String(error))
-        this.emit({ type: 'health', ...this.deps.metrics.health() })
-        ack(false, '舞台状态写入失败')
-        return { writeError: error }
-      }
-      this.stageState = nextStage
-      this.hub.updateStageState(this.stageState, frame.viewport ? frame.requestId : undefined)
-      ack(true, '舞台状态已保存')
-      return
-    }
-    if (frame.type === 'DANMAKU_SOURCE_SET') {
-      if (!this.deps.switchDanmakuSource) {
-        ack(false, '当前运行模式不支持热切换弹幕源')
-        return
-      }
-      try {
-        await this.deps.switchDanmakuSource(frame.source)
-      } catch (error) {
-        ack(false, `切换失败：${error instanceof Error ? error.message : String(error)}`)
-        return
-      }
-      const next: Settings = { ...this.settings, danmakuSource: frame.source, revision: this.settings.revision + 1 }
-      let failure: { writeError: unknown } | undefined
-      try {
-        await saveSettings(next, this.deps.runtimeDirectory)
-        this.deps.metrics.clearFaultSource('config_io', 'settings_save')
-        this.deps.metrics.clearFaultSource('config_io', 'settings_load')
-      } catch (error) {
-        failure = { writeError: error }
-        this.deps.metrics.setFaultSource('config_io', 'settings_save')
-        console.error('settings.save', String(error))
-      }
-      this.settings = next
-      this.hub.updateSettings(this.settings)
-      this.emit({ type: 'health', ...this.deps.metrics.health() })
-      const label = frame.source === 'blivechat' ? 'BliveChat 身份码' : 'Web 直连'
-      ack(true, failure === undefined ? `已切换至${label}并保存` : `已切换至${label}（配置写入失败，重启后可能恢复）`)
-      return failure
-    }
-    if (frame.type === 'BLIVECHAT_HOST_SET') {
-      if (!this.deps.controlBlivechatHost) {
-        ack(false, '当前运行模式不支持托管 BliveChat 进程')
-        return
-      }
-      try {
-        const message = await this.deps.controlBlivechatHost(frame.action)
-        ack(true, message)
-      } catch (error) {
-        ack(false, `${frame.action === 'start' ? '启动' : '停止'}失败：${error instanceof Error ? error.message : String(error)}`)
-      }
-      return
-    }
-    if (frame.type === 'MEMORY_READ') {
-      this.emit({ type: 'memory_snapshot', requestId: frame.requestId, ...this.deps.context.getMemorySnapshot() }, 'operator')
-      return
-    }
-    if (frame.type === 'MEMORY_OP') {
-      const result = this.deps.context.applyMemoryOp(frame)
-      if (!result.ok) {
-        ack(false, result.message)
-        return
-      }
-      // Cancel before the first await, including when persistence later fails.
-      if (this.active?.promptSources?.invalidatedBy(frame)) this.invalidatePrompt()
-      this.emit({ type: 'memory_snapshot', ...this.deps.context.getMemorySnapshot() }, 'operator')
-      if (frame.op !== 'flush_summary' && this.deps.flushMemory) {
-        const flushed = await this.deps.flushMemory()
-        if (!flushed) {
-          this.emit({ type: 'health', ...this.deps.metrics.health() })
-          ack(false, '记忆已更新，但写入磁盘失败')
-          return { writeError: new Error('memory flush failed') }
-        }
-      }
-      ack(true, result.message)
-      return
-    }
-    if (frame.type === 'MOOD_SET' && frame.op === 'read') {
-      this.emit({
-        type: 'baseline',
-        revision: this.settings.revision,
-        mood_baseline: this.settings.mood_baseline,
-      })
-      return
-    }
-    if (frame.type === 'PREVIEW') {
-      if (
-        this.active !== null ||
-        this.preview ||
-        !this.deps.tts.ready ||
-        !this.deps.device.ready ||
-        !this.deps.voices.includes(frame.voice)
-      ) {
-        ack(false, '直播忙或音色不可用')
-        return
-      }
-      try {
-        const ok = await this.playLocal(randomUUID(), '你好，这是当前音色的试听。', frame.voice, 'neutral')
-        ack(ok, ok ? '试听结束' : '试听未完整播放')
-      } catch (error) {
-        ack(false, `试听失败：${String(error)}`)
-      }
-      return
-    }
-    if (frame.revision !== this.settings.revision) {
-      this.hub.updateSettings(this.settings)
-      ack(false, 'revision 冲突，已返回最新配置')
-      return
-    }
-    const next: Settings =
-      frame.type === 'SETTINGS_SET'
-        ? { ...this.settings, ...frame.patch, revision: this.settings.revision + 1 }
-        : { ...this.settings, mood_baseline: frame.mood_baseline, revision: this.settings.revision + 1 }
-    if (frame.type === 'SETTINGS_SET' && frame.patch.voice !== undefined && !this.deps.voices.includes(next.voice)) {
-      ack(false, '音色不可用')
-      return
-    }
-    try {
-      await saveSettings(next, this.deps.runtimeDirectory)
-      this.deps.metrics.clearFaultSource('config_io', 'settings_save')
-      this.deps.metrics.clearFaultSource('config_io', 'settings_load')
-    } catch (error) {
-      this.deps.metrics.setFaultSource('config_io', 'settings_save')
-      console.error('settings.save', String(error))
-      this.emit({ type: 'health', ...this.deps.metrics.health() })
-      ack(false, '配置写入失败')
-      return { writeError: error }
-    }
-    if ((next.streamTopic ?? '') !== (this.settings.streamTopic ?? '') ||
-        (next.streamActivity ?? '') !== (this.settings.streamActivity ?? '')) {
-      this.discussionStartedAt = performance.now()
-      this.deps.context.resetDiscussion(next.revision)
-    }
-    this.settings = next
-    if (frame.type === 'SETTINGS_SET' && frame.patch.viewerProfilesEnabled !== undefined) {
-      this.deps.context.setViewerProfilesEnabled(frame.patch.viewerProfilesEnabled)
-    }
-    this.hub.updateSettings(this.settings)
-    this.lastActivityAt = performance.now()
-    this.resetIdleTimer()
-    ack(true, '下一轮起生效')
-  }
+  handleCommand = (frame: ClientFrame, admittedByHub = false) =>
+    this.commands.handle(frame, admittedByHub)
 
   handleDemo = async (request: DemoRequest): Promise<DemoReply> => {
     const reply = (
@@ -1313,7 +1108,7 @@ export class TurnCoordinator {
     void this.playLocal(
       id,
       request.text.normalize('NFKC').trim(),
-      this.settings.voice,
+      this.currentSettings.voice,
       request.emotion,
       true
     ).catch(error => {
