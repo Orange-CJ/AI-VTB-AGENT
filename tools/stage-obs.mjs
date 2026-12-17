@@ -1,6 +1,7 @@
-import { cp, lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { loadObsScene } from './hardware-config.mjs'
 
 // One private portable instance per hardware batch. Never copy OBS account data,
 // browser profiles, plugin state, update settings, cookies or websocket credentials.
@@ -11,7 +12,7 @@ const port = Number(process.argv[2])
 if (!root || !evidence || !Number.isInteger(port) || port < 1 || port > 65535)
   throw new Error('Run through acceptance-sandbox.ps1 -ObsPort <local port>')
 const sceneFile = 'basic/scenes/isolated.json'
-const scene = JSON.parse(await readFile(join(base, 'config/obs-studio', sceneFile), 'utf8'))
+const scene = await loadObsScene(join(base, 'config/obs-studio', sceneFile))
 const allowed = ['browser_source', 'wasapi_input_capture', 'scene', 'image_source', 'color_source']
 if (scene.sources.length !== allowed.length || !allowed.every(id => scene.sources.some(s => s.id === id)) ||
   scene.sources.some(s => s.filters?.length) || scene.groups?.length)

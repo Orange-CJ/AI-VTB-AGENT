@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { parseLaunchArgs, parseSpeakArgs } from '../server/config-source.mjs'
 import { attachChildSignals, isMainModule, runAcceptance } from '../tools/accept.mjs'
+import { loadHardwareRoute, loadObsScene } from '../tools/hardware-config.mjs'
 
 test('accept entrypoint matches Windows paths regardless of casing', () => {
   const moduleUrl = 'file:///C:/Repo/tools/accept.mjs'
@@ -131,20 +132,44 @@ test('accept forwards non-Windows signals and Windows SIGTERM only to a live chi
   linuxTtyChild.emit('exit', 0)
 })
 
+test('hardware acceptance requires a named audio endpoint and reads the isolated scene collection', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'vtuber-hardware-route-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const route = join(root, 'route.json')
+  const env = { LIVE2D_ACCEPTANCE_CONFIG: 'custom.json', LIVE2D_ACCEPTANCE_ROUTE: route }
+  for (const bad of [{ device: null, deviceName: 'speaker' }, { device: -1, deviceName: 'speaker' }, { device: 1, deviceName: ' ' }]) {
+    await writeFile(route, JSON.stringify(bad))
+    await assert.rejects(loadHardwareRoute(root, env), /device index and deviceName/)
+  }
+  await writeFile(route, '\uFEFF{"device":0,"deviceName":"隔离输出"}')
+  const selected = await loadHardwareRoute(root, env)
+  assert.equal(selected.configPath, 'custom.json')
+  assert.equal(selected.device, 0)
+  assert.equal(selected.deviceName, '隔离输出')
+  assert.ok(selected.protectedFiles.includes(route) && selected.protectedFiles.includes('custom.json'))
+  const scene = join(root, 'scene.json')
+  await writeFile(scene, '{"name":""}')
+  await assert.rejects(loadObsScene(scene), /collection name/)
+  await writeFile(scene, '\uFEFF{"name":"独立场景"}')
+  assert.equal((await loadObsScene(scene)).name, '独立场景')
+})
+
 test('D02 hardware session reports failed scene restore, still restores the profile and records hashes', async t => {
   const root = await mkdtemp(join(tmpdir(), 'vtuber-obs-restore-'))
   t.after(() => rm(root, { recursive: true, force: true }))
+  const env = { ...process.env }
+  for (const key of Object.keys(env)) if (/^LIVE2D_ACCEPTANCE_/iu.test(key)) delete env[key]
   const session = 'artifacts/acceptance/fixture'
   const base = 'dependencies/obs-isolated/config/obs-studio/basic'
   const scene = base + '/scenes/isolated.json'
   const profile = base + '/profiles/未命名/basic.ini'
   const files: Record<string, string> = {
-    [scene]: JSON.stringify({ sources: [{ name: '刷新占位', settings: {} }] }),
+    [scene]: JSON.stringify({ name: '独立场景', sources: [{ name: '刷新占位', settings: {} }] }),
     [profile]: 'FilePath=original',
     'artifacts/recordings/obs-hold.png': '',
-    'config.local.json': '{"voiceId":"test"}',
+    'config.local.json': '\uFEFF{"voiceId":"test"}',
     'config.cosy-candidate.json': '{}',
-    'configs/cosy-obs-cable-a.local.json': '{}',
+    'configs/obs-route.local.json': '{"device":7,"deviceName":"隔离输出"}',
     'runtime/settings.json': '{"voice":"missing"}',
     'runtime/stage-state.json': '{}',
     'build/cosy-native/bin/cosy-worker.exe': '',
@@ -155,6 +180,9 @@ test('D02 hardware session reports failed scene restore, still restores the prof
   }
   await mkdir(join(root, 'tools'))
   await copyFile('tools/hardware-session.mjs', join(root, 'tools/hardware-session.mjs'))
+  await copyFile('tools/hardware-config.mjs', join(root, 'tools/hardware-config.mjs'))
+  await mkdir(join(root, 'server'))
+  await copyFile('server/config-source.mjs', join(root, 'server/config-source.mjs'))
   await mkdir(join(root, 'desktop'))
   await copyFile('desktop/auth.mjs', join(root, 'desktop/auth.mjs'))
   await mkdir(join(root, 'contracts'))
@@ -173,7 +201,7 @@ test('D02 hardware session reports failed scene restore, still restores the prof
     syncBuiltinESMExports()
   `)
   const child = spawn(process.execPath, ['--import', './fail-scene.mjs', 'tools/hardware-session.mjs', session],
-    { cwd: root, windowsHide: true })
+    { cwd: root, windowsHide: true, env })
   let stderr = ''
   child.stderr.setEncoding('utf8').on('data', text => { stderr += text })
   const [code] = await once(child, 'close')
@@ -189,13 +217,12 @@ test('D02 hardware session reports failed scene restore, still restores the prof
   assert.equal(await readFile(join(root, profile), 'utf8'), files[profile])
 
   // A log open failure is asynchronous and must still reach both restore operations.
-  await writeFile(join(root, 'config.cosy-candidate.json'), files['config.cosy-candidate.json'])
   await writeFile(join(root, scene), files[scene])
   await writeFile(join(root, 'runtime/settings.json'), '{"voice":"test","idleTalkEnabled":true}')
   const logFailure = session + '-bad-log'
   await mkdir(join(root, logFailure, 'kernel.log'), { recursive: true })
   const broken = spawn(process.execPath, ['tools/hardware-session.mjs', logFailure],
-    { cwd: root, windowsHide: true, timeout: 5000 })
+    { cwd: root, env, windowsHide: true, timeout: 5000 })
   let error = ''
   broken.stderr.setEncoding('utf8').on('data', text => { error += text })
   const [failed] = await once(broken, 'close')
@@ -203,6 +230,7 @@ test('D02 hardware session reports failed scene restore, still restores the prof
   assert.equal(await readFile(join(root, scene), 'utf8'), files[scene])
   assert.equal(await readFile(join(root, profile), 'utf8'), files[profile])
   assert.match(error, /kernel\.log/)
+  assert.equal(JSON.parse(await readFile(join(root, logFailure, 'candidate.json'), 'utf8')).device, 7)
   assert.deepEqual(JSON.parse(await readFile(join(root, logFailure, 'state/settings.json'), 'utf8')),
     { voice: 'test', idleTalkEnabled: false })
   assert.deepEqual(JSON.parse(await readFile(join(root, logFailure, 'protected-after.json'), 'utf8')),
@@ -227,7 +255,7 @@ test('D02 hardware session reports failed scene restore, still restores the prof
     syncBuiltinESMExports()
   `)
   const probe = spawn(process.execPath, ['--import', './probe.mjs', 'tools/hardware-session.mjs', session + '-env'],
-    { cwd: root, windowsHide: true, timeout: 8000, env: { ...process.env, ...Object.fromEntries(keys.map(k => [k, 'fixture-parent'])) } })
+    { cwd: root, windowsHide: true, timeout: 8000, env: { ...env, ...Object.fromEntries(keys.map(k => [k, 'fixture-parent'])) } })
   let diagnostic = ''
   probe.stderr.setEncoding('utf8').on('data', text => { diagnostic += text })
   await once(probe, 'close')
@@ -246,7 +274,7 @@ test('D02 hardware session reports failed scene restore, still restores the prof
   `)
   const interrupted = session + '-interrupted'
   const stop = spawn(process.execPath, ['--import', './interrupt.mjs', 'tools/hardware-session.mjs', interrupted],
-    { cwd: root, windowsHide: true, timeout: 5000 })
+    { cwd: root, env, windowsHide: true, timeout: 5000 })
   let reason = ''
   stop.stderr.setEncoding('utf8').on('data', text => { reason += text })
   await once(stop, 'close')

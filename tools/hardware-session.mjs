@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { kernelGraceMs } from '../contracts/shutdown.mjs'
 import { probeKernelHealth } from '../desktop/auth.mjs'
+import { parseConfigJson } from '../server/config-source.mjs'
+import { loadHardwareRoute, loadObsScene } from './hardware-config.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 process.chdir(root)
@@ -19,6 +21,7 @@ const relDir = relative(resolve('artifacts/acceptance'), directory)
 if (!relDir || relDir === '..' || relDir.startsWith('..' + '\\') || relDir.startsWith('../') || isAbsolute(relDir)) {
   throw new Error('Acceptance directory escaped artifacts')
 }
+const route = await loadHardwareRoute(root)
 await mkdir(directory, { recursive: true })
 const prior = (await readdir(directory)).find(name =>
   /^(?:stop-session|obs-scene-before\.json|obs-profile-before\.ini|protected-(?:before|after)\.json|pids\.json)$/i.test(name))
@@ -35,15 +38,14 @@ await copyFile(scenePath, sceneBackup)
 await copyFile(profilePath, profileBackup)
 let obsSceneMutated = false
 let obsProfileMutated = false
-const protectedFiles = ['config.local.json', 'config.cosy-candidate.json', 'configs/cosy-obs-cable-a.local.json',
-  'runtime/settings.json', 'runtime/stage-state.json', 'build/cosy-native/bin/cosy-worker.exe', scenePath, profilePath]
+const protectedFiles = [...route.protectedFiles, scenePath, profilePath]
 const hashFile = async name => createHash('sha256').update(await readFile(name)).digest('hex')
 const before = Object.fromEntries(await Promise.all(protectedFiles.map(async name => [name, await hashFile(name)])))
 await writeFile(join(directory, 'protected-before.json'), JSON.stringify(before, null, 2))
 const failures = []
 const childEnv = { ...process.env, PYTHONIOENCODING: 'utf-8' }
 for (const key of Object.keys(childEnv)) {
-  if (/^(deepseek_api_key|bili_cookie|vtuber_event_tokens)$/i.test(key)) delete childEnv[key]
+  if (/^(deepseek_api_key|openai_api_key|bili_cookie|blc_token|vtuber_event_tokens|vtuber_plugin_data_dir)$/i.test(key)) delete childEnv[key]
 }
 // The kernel fills missing keys from the project's .env. Empty values prevent that fallback.
 const kernelEnv = { ...childEnv, DEEPSEEK_API_KEY: '', BILI_COOKIE: '', VTUBER_EVENT_TOKENS: '' }
@@ -88,7 +90,7 @@ const checkStop = () => {
 process.on('SIGINT', interrupt)
 process.on('SIGTERM', interrupt)
 try {
-  const scene = JSON.parse(await readFile(scenePath, 'utf8'))
+  const scene = await loadObsScene(scenePath)
   const cover = Array.isArray(scene.sources) ? scene.sources.find(source => source.name === '刷新占位') : null
   if (!cover || !cover.settings) throw new Error('OBS scene missing 刷新占位 source')
   cover.settings.file = resolve('artifacts/recordings/obs-hold.png').replaceAll('\\', '/')
@@ -104,8 +106,7 @@ try {
   profile = profile.replace(/^FilePath=[^\r\n]*/m, () => 'FilePath=' + recordingsDir)
   obsProfileMutated = true
   await writeFile(profilePath, profile)
-  const configSource = JSON.parse(await readFile('config.local.json', 'utf8'))
-  const isolatedRoute = JSON.parse(await readFile('configs/cosy-obs-cable-a.local.json', 'utf8'))
+  const configSource = parseConfigJson(await readFile(route.configPath, 'utf8'))
   const keys = ['port', 'python', 'room', 'mentions', 'keywords', 'llmUrl', 'llmModel', 'llmDialect',
     'ttsEngine', 'ttsExecutable', 'ttsModel', 'ttsSha256', 'cosyPrompt', 'cosyVoices',
     'voiceId', 'cudaBin', 'ttsPlaybackMode', 'cosyBufferSeconds', 'cosyFirstBufferSeconds',
@@ -115,7 +116,7 @@ try {
   const candidate = Object.fromEntries(keys.filter(key => key in configSource).map(key => [key, configSource[key]]))
   candidate.port = 8789
   candidate.room = ''
-  candidate.device = isolatedRoute.device
+  candidate.device = route.device
   const settings = JSON.parse(await readFile('runtime/settings.json', 'utf8'))
   if (![candidate.voiceId, ...(candidate.cosyVoices ?? []).map(voice => voice.id)].includes(settings.voice)) {
     throw new Error('Current voice missing from acceptance config')
@@ -163,7 +164,7 @@ try {
   desktop = await launch(resolve('node_modules/electron/dist/electron.exe'), ['--remote-debugging-port=18981',
     'desktop/main.mjs', '--no-kernel', '--demo', '--config', join(directory, 'candidate.json'), '--runtime-dir', join(directory, 'state')], 'desktop.log')
   obs = await launch(resolve(obsRoot, 'bin/64bit/obs64.exe'), ['--portable',
-    '--collection', 'Cosy 浏览器合成（隔离）', '--remote-debugging-port=18982', '--disable-updater'],
+    '--collection', scene.name, '--remote-debugging-port=18982', '--disable-updater'],
     'obs.log', resolve(obsRoot, 'bin/64bit'))
   await writeFile(join(directory, 'pids.json'), JSON.stringify({ kernel: kernel.pid, desktop: desktop.pid, obs: obs.pid }))
   console.log('session-started', directory, { kernel: kernel.pid, desktop: desktop.pid, obs: obs.pid })

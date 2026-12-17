@@ -58,3 +58,11 @@
 - [原生 CLI 测试](../tests/tts-performance.test.ts)默认找本地构建。设置 `COSY_WORKER_EXE` 可指定候选，缺文件时测试会失败。
 - [原生推理协议测试](../tests/cosy-native-protocol.test.ts)默认跳过。准备 GPU、权重、参考音频和依赖 DLL，设置 `COSY_NATIVE_TEST_EXE` 后运行 `node --import tsx --test tests/cosy-native-protocol.test.ts`。默认读取 `config.example.json` 中的[公开 F16 权重和参考音色](USAGE.zh-CN.md#准备语音权重和参考音色)。如需额外验证静音过滤，设置 `COSY_NATIVE_TEST_CONFIG` 指向隔离配置，并通过 `COSY_NATIVE_TEST_VOICE` 指定带 `happy` 参考文件的测试音色，默认 ID 为 `sample`。缺少默认 CUDA 目录时设置 `LIVE2D_CUDA_BIN`。参考不同会影响语音长度与回归结果。
 - [隔离验收](USAGE.zh-CN.md#隔离首声和长稳验收)覆盖候选清单、设备和回环。真实直播还需单独核对房间输入、远端回复和录制。
+
+### OBS 隔离验收的设备核对
+
+[硬件会话](../tools/hardware-session.mjs)和[故障演练](../tools/hardware-exercise.mjs)会使用真实声卡和独立 OBS。演练会播放测试语音并主动结束测试内核的 Cosy Worker。仅在隔离环境使用，日常[浏览器源刷新](USAGE.zh-CN.md#常用运行模式)不需要这些脚本。
+
+- 两个脚本默认读取 `config.local.json` 和 `configs/obs-route.local.json`。可分别用 `LIVE2D_ACCEPTANCE_CONFIG` 和 `LIVE2D_ACCEPTANCE_ROUTE` 指定其他路径，两个脚本应使用相同的值。相对路径从项目根目录解析。
+- 路由文件格式为 `{"device":7,"deviceName":"隔离输出设备的完整名称"}`。用 `.venv/Scripts/python -m sounddevice` 查找专用输出设备，替换示例编号和名称。演练在发声前核对设备编号、名称和进程 ID。
+- 场景集合名读取自隔离 OBS 的 `config/obs-studio/basic/scenes/isolated.json` 中的 `name`。保留「刷新占位」图像源，并准备 `artifacts/recordings/obs-hold.png`。

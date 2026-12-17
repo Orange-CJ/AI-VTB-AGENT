@@ -6,9 +6,11 @@ import { setTimeout as delay } from 'node:timers/promises'
 import WebSocket from 'ws'
 import { listPages, openPage } from './hardware-cdp.mjs'
 import { exchangeVerifiedSession } from '../desktop/auth.mjs'
+import { loadHardwareRoute } from './hardware-config.mjs'
 
 const dir = resolve(process.argv[2])
 const root = resolve(import.meta.dirname, '..'), origin = 'http://127.0.0.1:8789'
+const { device, deviceName, protectedFiles } = await loadHardwareRoute(root)
 const output = join(dir, process.argv[3] ?? 'final')
 await mkdir(output, { recursive: true })
 const state = join(dir, 'state')
@@ -37,8 +39,7 @@ const wait = async (label, predicate, ms = 90000) => {
   while (Date.now() < until) { const result = await predicate(); if (result) return result; await delay(50) }
   throw new Error('timeout: ' + label)
 }
-const hash = async name => createHash('sha256').update(await readFile(join(root, name))).digest('hex')
-const protectedFiles = ['config.local.json', 'config.cosy-candidate.json', 'runtime/settings.json', 'runtime/stage-state.json', 'configs/cosy-obs-cable-a.local.json', 'build/cosy-native/bin/cosy-worker.exe']
+const hash = async name => createHash('sha256').update(await readFile(resolve(root, name))).digest('hex')
 const baseline = Object.fromEntries(await Promise.all(protectedFiles.map(async name => [name, await hash(name)])))
 await writeFile(join(output, 'protected-before.json'), JSON.stringify(baseline, null, 2), { flag: 'wx' })
 
@@ -91,7 +92,7 @@ async function checkDevice() {
   if (!status.ok || !Number.isSafeInteger(status.devicePid) || status.devicePid <= 0 ||
       status.directory !== dirname(audit)) throw new Error('Device or audit session changed')
   const ready = (await journal()).findLast(e => e.source === 'device' && e.type === 'ready')
-  if (ready?.devicePid !== status.devicePid || ready.device?.name !== '虚拟扬声器 (VB-Audio Cable A)')
+  if (ready?.devicePid !== status.devicePid || ready.device?.index !== device || ready.device.name !== deviceName)
     throw new Error('Unexpected audio endpoint or PID: ' + String(ready?.device?.name ?? 'missing'))
   return ready
 }
@@ -128,11 +129,13 @@ async function run(name, text, action, emotion = name === 'normal' ? 'happy' : '
       '$record | ConvertTo-Json -Compress',
     ].join('; ')
     item.actionAt = Date.now()
+    const { SystemRoot, TEMP, TMP } = process.env
+    const powershell = join(SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
     item.killed = JSON.parse(
-      execFileSync('powershell', ['-NoProfile', '-Command', command], {
+      execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', command], {
         encoding: 'utf8',
         windowsHide: true,
-        env: { ...process.env, COSY_KERNEL_PID: String(kernelPid), COSY_WORKER_EXE: workerExe },
+        env: { SystemRoot, WINDIR: SystemRoot, TEMP, TMP, COSY_KERNEL_PID: String(kernelPid), COSY_WORKER_EXE: workerExe },
       })
     )
     item.killCompletedAt = Date.now()
