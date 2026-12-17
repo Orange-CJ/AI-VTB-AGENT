@@ -1,4 +1,4 @@
-param([string]$CudaArch = '120', [string]$BuildRoot)
+param([ValidateNotNullOrEmpty()][string]$CudaArch, [string]$BuildRoot)
 
 $ErrorActionPreference = 'Stop'
 $workspace = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -25,6 +25,22 @@ Import-MsvcEnvironment -RequireGit -RequiredFiles @(
     Join-Path $cuda 'lib/x64/cublas.lib'
     Join-Path $cuda 'lib/x64/cublasLt.lib'
 )
+
+if (-not $PSBoundParameters.ContainsKey('CudaArch')) {
+    try {
+        $caps = @(& nvidia-smi.exe --query-gpu=compute_cap '--format=csv,noheader,nounits')
+        if ($LASTEXITCODE -ne 0) { throw "nvidia-smi exited with code $LASTEXITCODE" }
+        $caps = @($caps | ForEach-Object { $_.Trim() } | Sort-Object -Unique)
+        if ($caps.Count -ne 1 -or $caps[0] -notmatch '^[1-9][0-9]*\.[0-9]$') {
+            throw "Expected one distinct GPU compute capability, got [$($caps -join ', ')]"
+        }
+        $CudaArch = $caps[0].Replace('.', '')
+    } catch {
+        throw "CUDA detection failed: $_. Specify -CudaArch explicitly (e.g. 86, 89 or 120)."
+    }
+}
+Write-Host "Cosy CUDA architectures: $CudaArch"
+
 function Invoke-GitApply {
     param(
         [string]$WorkDir,

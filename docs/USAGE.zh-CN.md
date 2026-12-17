@@ -46,7 +46,10 @@ npm run build
 
 ### 构建原生语音程序
 
-从源码编译时需要 Git、MSVC x64 C++ 构建工具和 Windows SDK。将[固定版本](../THIRD_PARTY.md)的 cosyvoice.cpp、GGML、CUDA 12.8 分别放入 `dependencies/cosyvoice-cpp`、`dependencies/cosy-ggml`、`dependencies/cuda-12.8`。使用 Git 检出 cosyvoice.cpp 时还要初始化 PCRE2 子模块。请使用独立的干净目录。原生库构建会先校验再应用[停止同步](../workers/patches/cosyvoice-stop-sync.patch)、[重复采样修正](../workers/patches/cosyvoice-sampler.patch)和[流式静音过滤后补足语音](../workers/patches/cosyvoice-stream-fill.patch)三份补丁，已应用的会跳过。已有旧版防重复改动时，仅在匹配[升级补丁](../workers/patches/cosyvoice-sampler-upgrade.patch)后继续。先在 [NVIDIA 计算能力表](https://developer.nvidia.com/cuda/gpus)查显卡型号，把计算能力去掉小数点后传给 `-CudaArch`。例如 RTX 3090 用 `86`，RTX 4090 用 `89`，RTX 5090 用 `120`。
+从源码编译时需要 Git、MSVC x64 C++ 构建工具和 Windows SDK。将[固定版本](../THIRD_PARTY.md)的 cosyvoice.cpp、GGML、CUDA 12.8 分别放入 `dependencies/cosyvoice-cpp`、`dependencies/cosy-ggml`、`dependencies/cuda-12.8`。使用 Git 检出 cosyvoice.cpp 时还要初始化 PCRE2 子模块。请使用独立的干净目录。原生库构建会先校验再应用[停止同步](../workers/patches/cosyvoice-stop-sync.patch)、[重复采样修正](../workers/patches/cosyvoice-sampler.patch)和[流式静音过滤后补足语音](../workers/patches/cosyvoice-stream-fill.patch)三份补丁，已应用的会跳过。已有旧版防重复改动时，仅在匹配[升级补丁](../workers/patches/cosyvoice-sampler-upgrade.patch)后继续。
+
+省略 `-CudaArch` 时，`build-cosy-native.ps1` 和 `build-candidate.ps1` 用 `nvidia-smi` 自动探测本机计算能力。探测失败、检测到不同架构的多张卡，或为另一台机器编译时，请按[目标显卡](https://developer.nvidia.com/cuda/gpus)手动指定，例如在原生库构建命令末尾加 `-CudaArch 89`。
+常见 GeForce RTX 30 系用 `86`，40 系用 `89`，50 系用 `120`。此参数只决定编译目标，运行时选卡用 `cosyBackend`。
 
 采样和静音过滤修正在 `cosyvoice.dll`，CUDA 预热在 Worker EXE，升级时两者都需重新构建。支持相关算子的 CUDA 后端会在 `ready` 前预热多种宽度的 Flash Attention 和 2–16 列的矩阵乘法，减少新长度的首句等待和播放中断音。缓存未填满时启动会更慢。开播前先等语音就绪，首声延迟从收到消息起算。
 
@@ -55,8 +58,7 @@ npm run build
 ```powershell
 .venv/Scripts/python -m pip install -r workers/requirements-build.txt
 git -C dependencies/cosyvoice-cpp submodule update --init -- vendor/pcre2
-# 按本机显卡修改 120，省略参数时也会使用 120
-powershell -NoProfile -File tools/build-cosy-native.ps1 -CudaArch 120
+powershell -NoProfile -File tools/build-cosy-native.ps1
 powershell -NoProfile -File tools/build-cosy-worker.ps1
 
 # 仅在需要 Windows 进程回环或审计录制时构建
@@ -112,6 +114,10 @@ if ($LASTEXITCODE) { throw "音色提取失败" }
 ## 配置与启动
 
 主配置、BliveChat 桥接配置和 `.env` 请保存为 UTF-8，带或不带 BOM 均可。
+
+显存紧张时先关闭占用显存的其他程序，检查模型能否加载。低功耗卡先用默认值跑一段长句，每次只改 `config.local.json` 中的一项并重启复测。
+- `adaptive` 模式下若开头断音，可将 `cosyFirstBufferSeconds` 从 `0.5` 试调到 `0.8`，上限为 `cosyBufferSeconds`。首声可能变慢，增加缓冲无法解决显存不足。
+- 若合成持续跟不上播放，可将 `cosyDiffusionSteps` 从 `10` 试降到 `8`，用相同音色和台词对比耗时与音质。音质下降或速度无改善就恢复默认值。
 
 1. 修改 `config.local.json`，核对 `python`、`ttsExecutable`、`device`，以及[上一步准备的模型和音色](#准备语音权重和参考音色)对应的 `ttsModel`、`ttsSha256` 与 `cosyPrompt`。
 2. 按需填写 `room`、`mentions`、`modelUrl`、`llmUrl` 和 `llmModel`。`llmDialect` 可选 `deepseek` 或 `openai`。两种方言都发送 `stream_options.include_usage=true`，第三方网关返回 HTTP 400 时请核对它是否支持该参数。Web 弹幕使用房间号与登录凭据。通过本机环境变量或项目根目录的 `.env` 提供凭据，已有环境变量优先。网页端不提供密钥输入框。

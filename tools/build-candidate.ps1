@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$Destination,
-    [string]$CudaArch = '120'
+    [ValidateNotNullOrEmpty()][string]$CudaArch
 )
 $ErrorActionPreference = 'Stop'
 $workspace = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -12,7 +12,10 @@ $source = Join-Path $workspace 'dependencies/cosyvoice-cpp'
 & robocopy $source (Join-Path $target 'dependencies/cosyvoice-cpp') /E /XJ /XD .git /XF .git /R:0 /W:0 /NFL /NDL /NJH /NJS
 if ($LASTEXITCODE -ge 8) { throw 'Could not stage cosyvoice-cpp' }
 foreach ($component in 'cosy-native', 'cosy-worker', 'loopback') {
-    $options = if ($component -eq 'cosy-native') { @('-CudaArch', $CudaArch) } else { @() }
+    $options = @()
+    if ($component -eq 'cosy-native' -and $PSBoundParameters.ContainsKey('CudaArch')) {
+        $options = @('-CudaArch', $CudaArch)
+    }
     & (Get-Process -Id $PID).Path -NoProfile -File (Join-Path $PSScriptRoot "build-$component.ps1") -BuildRoot $target @options
     if ($LASTEXITCODE -ne 0) { throw "Candidate build failed: $component" }
 }
