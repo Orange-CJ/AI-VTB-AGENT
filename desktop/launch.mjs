@@ -17,7 +17,7 @@ const name = process.platform === 'win32' ? 'electron.exe'
   : process.platform === 'darwin' ? 'Electron.app/Contents/MacOS/Electron' : 'electron'
 const binary = resolve(process.env.ELECTRON_OVERRIDE_DIST_PATH || electronDist(), name)
 if (!statSync(binary, { throwIfNoEntry: false })?.isFile()) {
-  console.error(`[ERROR] 缺少 Electron 桌面程序 "${binary}"。请核对 README 的环境准备。`)
+  console.error(`[ERROR] 缺少 Electron 桌面程序 "${binary}"。请按 docs/USAGE.zh-CN.md 的「环境准备」安装 Electron。`)
   process.exit(1)
 }
 

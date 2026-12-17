@@ -25,7 +25,7 @@ rem The npm Electron shim may download a missing binary. Launch only a local exe
 set "ELECTRON_BIN=node_modules\electron\dist\electron.exe"
 if defined ELECTRON_OVERRIDE_DIST_PATH set "ELECTRON_BIN=%ELECTRON_OVERRIDE_DIST_PATH:"=%\electron.exe"
 if not exist "%ELECTRON_BIN%" (
-  echo [ERROR] 缺少 Electron 桌面程序 "%ELECTRON_BIN%"。请核对 README 的环境准备。
+  echo [ERROR] 缺少 Electron 桌面程序 "%ELECTRON_BIN%"。请按 docs/USAGE.zh-CN.md 的「环境准备」安装 Electron。
   pause
   exit /b 1
 )
