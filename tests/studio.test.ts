@@ -150,6 +150,17 @@ test('plugin cards show grants and bounded failure details, with no start action
   assert.match(render(true), /查看详情/)
   assert.match(render(true), /重试耗尽.*stage.read.*&lt;bad frame&gt;.*启动/)
   assert.doesNotMatch(render(false), /启动|重启/)
+  const builtin = { ...data.plugins[0], id: 'meme-wiki', builtin: true, toolBlock: 'thinking',
+    granted: ['admin.provide', 'context.provide'], enabled: false, state: 'stopped' }
+  const snapshot = { ...data, plugins: [builtin] }
+  assert.ok(isPluginSnapshot(snapshot))
+  for (const bad of [{ builtin: 'yes' }, { id: 'external' }, { toolBlock: 'constructor' }])
+    assert.equal(isPluginSnapshot({ ...data, plugins: [{ ...builtin, ...bad }] }), false)
+  const wiki = renderToStaticMarkup(createElement(PluginCard, {
+    plugin: snapshot.plugins[0], locked: true, busy: false, control() {}, select() {},
+  }))
+  assert.match(wiki, /启用梗百科.*被动匹配.*aria-checked="true".*模型主动查询.*aria-checked="false".*思考档/)
+  assert.equal(wiki.match(/role="switch"[^>]*disabled/g)?.length, 3)
   const View = pluginViews.get(admin.ui)
   assert.ok(View)
   const props = { plugin: managed.plugins[0], locked: false, callAdmin: async () => assert.fail() }

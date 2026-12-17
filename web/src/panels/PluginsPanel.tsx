@@ -19,6 +19,11 @@ const labels: Record<PluginStatus['state'], [string, TallyTone]> = {
   ready: ['运行中', 'ok'], starting: ['等待握手', 'info'], retrying: ['等待重试', 'warn'],
   stopped: ['已停止', 'muted'], failed: ['重试耗尽', 'err'],
 }
+const toolBlocks: Record<NonNullable<PluginStatus['toolBlock']>, string> = {
+  thinking: '当前思考档不提供工具。请将「深度思考档位」设为「关闭」并保存。',
+  profile: '当前模型配置不提供工具。',
+  'no-key': '尚未配置模型密钥，无法主动查询。',
+}
 const notices: Record<ReadStatus, string> = {
   loading: '正在读取插件状态…', offline: '内核已断开，重连后自动刷新。', denied: '操作员会话已失效，请重新连接。',
   failed: '暂时无法读取插件状态，正在重试。', invalid: '插件状态格式异常，请确认内核版本。',
@@ -37,6 +42,8 @@ export function isPluginSnapshot(data: unknown): data is PluginSnapshot {
     if (!record(p) || typeof p.id !== 'string' || !pluginIdPattern.test(p.id) || ids.has(p.id) ||
         typeof p.enabled !== 'boolean' || !pluginStates.some(s => s === p.state) ||
         !Array.isArray(p.granted) || !p.granted.every(g => pluginCapabilities.includes(g)) ||
+        (p.builtin !== undefined && (p.builtin !== true || p.id !== 'meme-wiki')) ||
+        (p.toolBlock !== undefined && (!p.builtin || typeof p.toolBlock !== 'string' || !Object.hasOwn(toolBlocks, p.toolBlock))) ||
         (p.admin !== undefined && (!p.granted.includes('admin.provide') || !isPluginAdminInfo(p.admin))) ||
         !(p.tools === undefined || Array.isArray(p.tools) && p.tools.every(name => typeof name === 'string')) ||
         !(p.context === undefined || record(p.context) && count(p.context.hits) &&
@@ -49,6 +56,25 @@ export function isPluginSnapshot(data: unknown): data is PluginSnapshot {
 }
 
 type Control = (id: string, action: PluginAction) => void
+
+function WikiSwitches({ plugin, locked, control }: { plugin: PluginStatus; locked: boolean; control: Control }) {
+  const { id, granted, toolBlock, context } = plugin
+  const passive = granted.includes('context.provide')
+  const tools = granted.includes('tool.provide')
+  return <div className="plugin-features">
+    <StudioSwitch label="被动匹配" checked={passive} disabled={locked}
+      hint="只查本轮选中的弹幕或醒目留言，不增加模型请求。"
+      onChange={checked => control(id, checked ? 'enableContext' : 'disableContext')} />
+    {context && plugin.enabled && <p className="plugin-help">
+      命中 {context.hits} · 未命中 {context.misses} · 超时 {context.timeouts}
+    </p>}
+    <StudioSwitch label="模型主动查询" checked={tools} disabled={locked}
+      hint="授权查询梗义和例句。首句可能变慢，调用时多一次模型请求。"
+      onChange={checked => control(id, checked ? 'enableTools' : 'disableTools')} />
+    {toolBlock && <p className="plugin-help" role="status">{toolBlocks[toolBlock]}</p>}
+    {!passive && !tools && <p className="plugin-help">仅管理词库，不参与回复。</p>}
+  </div>
+}
 
 function PluginInfo({ plugin }: { plugin: PluginStatus }) {
   return <>
@@ -84,16 +110,16 @@ export function PluginCard({ plugin, locked, busy, control, select, detail, bann
   const [label, tone] = labels[state]
   const running = state === 'starting' || state === 'ready' || state === 'retrying'
   return (
-    <StudioCard title={id} className="plugin-card" badge={
+    <StudioCard title={plugin.builtin ? '梗百科 · meme-wiki' : id} className="plugin-card" badge={
       <StatusPill label={busy ? '处理中' : enabled ? label : '已停用'} tone={busy ? 'info' : enabled ? tone : 'muted'} />
     }>
       {detail ? <StudioButton autoFocus size="xs" variant="ghost" className="self-start" onClick={() => select(null)}>
         ← 返回插件列表
-      </StudioButton> : <PluginInfo plugin={plugin} />}
+      </StudioButton> : !plugin.builtin && <PluginInfo plugin={plugin} />}
       {banner}
       {(state === 'failed' || state === 'retrying') && <p className="studio-error">{events[0]?.message}</p>}
       <div className="plugin-actions">
-        <StudioSwitch label="启用" checked={enabled} disabled={locked}
+        <StudioSwitch label={plugin.builtin ? '启用梗百科' : '启用'} checked={enabled} disabled={locked}
           onChange={value => control(id, value ? 'enable' : 'disable')} />
         {enabled && <div className="flex gap-1">
           {running && <StudioButton size="xs" variant="ghost" disabled={locked} onClick={() => control(id, 'stop')}>
@@ -105,6 +131,7 @@ export function PluginCard({ plugin, locked, busy, control, select, detail, bann
           </StudioButton>
         </div>}
       </div>
+      {plugin.builtin && <WikiSwitches plugin={plugin} locked={locked} control={control} />}
       {!detail && <>
         <StudioButton size="sm" onClick={() => select(id)}>
           {granted.includes('admin.provide') ? '管理明细' : '查看详情'}<ChevronRight size={15} />
@@ -193,7 +220,7 @@ export function PluginsPanel({ ctx, active }: { ctx: PanelContext; active: boole
   const selected = data?.plugins.find(p => p.id === selectedId)
   const banner = postError !== undefined ? <p role="alert" className="studio-error">
     <span>{postError === 409 ? '插件状态已变化或有操作正在进行，正在刷新。' :
-      postError === 500 ? '操作失败，请检查运行目录写入权限和内核日志。' :
+      postError === 500 ? '操作失败，请检查插件运行记录、运行目录写入权限和内核日志。' :
         postError === 0 ? '操作结果未知，请核对刷新后的状态。' : '操作失败，请确认连接和插件状态。'}</span>
     {keepPostError(postError) && <StudioButton variant="ghost" size="xs" className="ml-auto"
       aria-label="关闭操作提示" onClick={() => setPostError(undefined)}>关闭</StudioButton>}
@@ -243,16 +270,19 @@ export function PluginsPanel({ ctx, active }: { ctx: PanelContext; active: boole
       <StatusPill tone="info" label={`${data.plugins.filter(p => p.state === 'ready').length} / ${data.plugins.length} 运行中`} />}>
       {banner}
       {data && (data.config ? <>
-        <p className="plugin-help">清单 · {data.config}　启用开关会保存。停止仅对本次运行生效。</p>
+        {data.plugins.some(p => p.builtin) ? <>
+          <p>内置插件默认停用。可先选好功能，再启用梗百科。</p>
+          <p className="plugin-help">开关自动保存。变更功能会重启运行中的梗百科。停止仅对本次运行生效。</p>
+          <details className="plugin-log">
+            <summary>使用自定义清单</summary>
+            <p>新内核启动时加 <code>--plugins-config 清单路径</code>，仅加载该清单。插件以本机用户权限运行，请只加载可信代码。</p>
+          </details>
+        </> : <p className="plugin-help">清单 · {data.config}　启用开关会保存。停止仅对本次运行生效。</p>}
         {!data.plugins.length && !data.errors.length && <p>清单中还没有插件。</p>}
         {data.errors.map((error, i) => <p className="studio-error" key={i}>{error}</p>)}
         {!!data.errors.length && <p>修正配置后请重启内核。</p>}
       </> : <>
-        <p>当前内核未指定插件清单。启动新内核时选择一个清单。梗百科可维护词库、补充本轮资料。</p>
-        <code className="plugin-help">--plugins-config plugins/meme-wiki/plugins.json</code>
-        <p>舞台与弹幕示例</p>
-        <code className="plugin-help">--plugins-config plugins/examples/plugins.json</code>
-        <p>此示例会读取舞台并提交一条测试弹幕。插件以本机用户权限运行，请只加载可信代码。</p>
+        <p>当前内核未加载插件。回放模式默认不启动内置插件。</p>
       </>)}
     </StudioCard>
     {data?.plugins.map(plugin => <PluginCard key={plugin.id} plugin={plugin} control={control}

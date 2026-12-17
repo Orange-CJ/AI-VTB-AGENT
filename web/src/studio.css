@@ -169,6 +169,9 @@ code.plugin-help { border-radius: 10px; padding: 10px; background: var(--well); 
 .plugin-grants span { padding: 4px 9px; background: var(--well); border-radius: 8px; color: var(--muted); }
 .plugin-actions { justify-content: space-between; }
 .plugin-actions .studio-button { align-items: center; }
+.plugin-features { border-block: 1px solid var(--line); padding-block: 6px; }
+.plugin-features label + label, .plugin-features p + label { margin-top: 6px; }
+.plugin-features .plugin-help { font-size: 12px; }
 .plugin-log { border-top: 1px solid var(--line); padding-top: 10px; }
 .plugin-log summary { cursor: pointer; color: var(--primary); }
 .plugin-log summary span { float: right; color: var(--subtle); }
