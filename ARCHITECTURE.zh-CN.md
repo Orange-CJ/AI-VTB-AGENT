@@ -8,7 +8,8 @@
 |---|---|
 | 输入 | [DanmakuInputManager](server/DanmakuInputManager.ts) 管理 Web 与 BliveChat。[DanmakuClient](server/DanmakuClient.ts) 处理事件和录制。[入口参数](server/config-source.mjs)区分真实输入和录制回放。 |
 | 选题 | [Window](server/Window.ts) 聚合消息并选出候选。[ReplyQueue](server/ReplyQueue.ts) 负责优先级、付费顺序、合并、过期和结算。[TurnCoordinator](server/TurnCoordinator.ts) 协调当前轮、抢占、暖场和试听。 |
-| 生成 | [ContextManager](server/ContextManager.ts) 组合设定、记忆和事件。[LLMStreamWorker](server/LLMStreamWorker.ts) 解析流式响应。[TurnWatchdog](server/TurnWatchdog.ts) 分别计时建连、首 token、正文停顿与整轮时限。思考与正文分开，正文经[内容过滤](server/ContentSafety.ts)和[分句](server/SentenceStream.ts)进入语音管线。 |
+| 生成 | [ContextManager](server/ContextManager.ts) 组合设定、记忆和事件。[LLMStreamWorker](server/LLMStreamWorker.ts) 解析流式响应。[TurnWatchdog](server/TurnWatchdog.ts) 分别计时建连、首 token、正文停顿与整轮时限。 |
+| 流式正文 | [TurnTextStream](server/TurnTextStream.ts) 拆出表情标记，按[内容过滤](server/ContentSafety.ts)放行的前缀同步字幕、表情和[分句](server/SentenceStream.ts)。思考片段只发给操作员。 |
 | 语音 | [TTSPipeline](server/TTSPipeline.ts) 管理合成和缓冲。[CosyEngine](server/CosyEngine.ts) 连接[原生 Worker](workers/cosy-worker.cpp)。[DeviceSink](server/DeviceSink.ts) 把音频提交给[设备进程](workers/device.py)。 |
 | 回执 | [PlaybackSession](server/PlaybackSession.ts) 跟踪设备提交、起播、结束与打断。要确认一段已播完，需看到后续片段已到起播时刻，或当前播放正常结束。已发字幕与已确认播出分开记录。 |
 | 表现 | [WS 服务](server/StandaloneWSServer.ts) 分发舞台事件与操作员状态。[舞台控制器](web/src/stageController.ts) 同步模型、视口和校准。[Live2DHost](web/src/Live2DHost.ts) 按设备包络、情绪和各动作层更新角色。 |

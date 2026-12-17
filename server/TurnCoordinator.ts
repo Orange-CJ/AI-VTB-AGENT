@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { emotionTags, initial, budgetMs, timing } from '../contracts/index'
+import { initial, budgetMs, timing } from '../contracts/index'
 import type {
   ClientFrame,
   DemoReply,
@@ -25,6 +25,7 @@ import { LLMStreamWorker, type LlmEndpoint } from './LLMStreamWorker'
 import { ContentSafetyFilter } from './ContentSafety'
 import { SentenceStream } from './SentenceStream'
 import { TurnWatchdog } from './TurnWatchdog'
+import { TurnTextStream } from './TurnTextStream'
 import { TTSPipeline } from './TTSPipeline'
 import { PlaybackSession, type PlaybackDevice } from './PlaybackSession'
 import { priority, type Decision, type Window } from './Window'
@@ -37,7 +38,6 @@ import { normalizeEventId, viewerKind } from './types'
 export { parseRetryAfterMs } from './retryAfter'
 
 type TtsWorker = SentenceEngine & { ready: boolean; voice: string }
-const emotionPattern = new RegExp(`\\[emotion:(${emotionTags.join('|')})\\]`, 'gu')
 const ROOM_PREEMPT_COOLDOWN_MS = 8_000
 const VIEWER_PREEMPT_COOLDOWN_MS = 30_000
 function elapsed(start: number | null | undefined, end: number | null | undefined): number | null {
@@ -63,35 +63,6 @@ interface LocalPlayback {
   readonly demoText: string | null
   captionSent: boolean
   emotion: EmotionTag
-}
-
-interface PendingEmotionMarker {
-  atUnit: number
-  tag: EmotionTag
-}
-
-interface TurnText {
-  emotion: EmotionTag
-  hasQueuedNonWhitespace: boolean
-  tagBuffer: string
-  safetyBuffer: string
-  queuedUnits: number
-  releasedUnits: number
-  emotionQueue: PendingEmotionMarker[]
-  blocked: boolean
-  midTurnBlocked: boolean
-  caption: string
-  captionChars: number
-  clamped: boolean
-}
-
-interface TurnOutput {
-  text: TurnText
-  sentences: SentenceStream
-  signal: AbortSignal
-  modelAbort: AbortController
-  emitText: (text: string) => void
-  onBlock: () => void
 }
 
 export interface CoordinatorDeps {
@@ -700,141 +671,6 @@ export class TurnCoordinator {
     }
   }
 
-  private async showText(delta: string, flush: boolean, output: TurnOutput): Promise<void> {
-    const { text, sentences, signal, modelAbort, emitText, onBlock } = output
-    if (text.blocked) return
-    const raw = text.tagBuffer + delta
-    let scannable = raw
-    const begin = raw.lastIndexOf('[')
-    const fragment = begin >= 0 ? raw.slice(begin) : ''
-    const possibleTag =
-      begin >= 0 &&
-      ('[emotion:'.startsWith(fragment) ||
-        (fragment.startsWith('[emotion:') && /^\[emotion:[a-z]{0,16}$/u.test(fragment)))
-    if (!flush && possibleTag) {
-      scannable = raw.slice(0, begin)
-      text.tagBuffer = fragment
-    } else {
-      text.tagBuffer = ''
-    }
-    if (!flush && scannable.length > 0) {
-      const lastCode = scannable.charCodeAt(scannable.length - 1)
-      if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-        text.tagBuffer = scannable.slice(-1) + text.tagBuffer
-        scannable = scannable.slice(0, -1)
-      }
-    }
-
-    let visibleCandidate = ''
-    let lastIndex = 0
-    for (const match of scannable.matchAll(emotionPattern)) {
-      const idx = match.index!
-      const before = scannable.slice(lastIndex, idx)
-      if (before) {
-        visibleCandidate += before
-        text.queuedUnits += before.length
-        if (before.trim()) text.hasQueuedNonWhitespace = true
-      }
-      const tag = match[1] as EmotionTag
-      const atUnit = text.hasQueuedNonWhitespace ? text.queuedUnits : 0
-      if (!text.hasQueuedNonWhitespace && text.captionChars === 0) {
-        text.emotion = tag
-        sentences.setEmotion(tag)
-      }
-      const prev = text.emotionQueue[text.emotionQueue.length - 1]
-      if (prev && prev.atUnit === atUnit) {
-        prev.tag = tag
-      } else {
-        text.emotionQueue.push({ atUnit, tag })
-      }
-      lastIndex = idx + match[0].length
-    }
-    const tail = scannable.slice(lastIndex)
-    if (tail) {
-      visibleCandidate += tail
-      text.queuedUnits += tail.length
-      if (tail.trim()) text.hasQueuedNonWhitespace = true
-    }
-
-    let visible = visibleCandidate
-    if (this.safety.active) {
-      const candidate = text.safetyBuffer + visibleCandidate
-      text.safetyBuffer = ''
-      if (candidate || flush) {
-        const checked = this.safety.splitSafePrefix(candidate, flush)
-        if (checked.matched !== null) {
-          onBlock()
-          if (text.captionChars === 0 && !signal.aborted) {
-            const fallback = (this.deps.config?.blockedReply ?? '').trim()
-            if (fallback && this.safety.match(fallback) === null) {
-              text.emotion = 'pout'
-              sentences.setEmotion('pout')
-              text.caption = fallback
-              text.captionChars = Array.from(fallback).length
-              emitText(fallback)
-              if (!signal.aborted) await sentences.append(fallback)
-            }
-          }
-          return
-        }
-        text.safetyBuffer = checked.hold
-        visible = checked.safe
-        if (Array.from(text.safetyBuffer).length + text.captionChars > initial.maxReplyChars + 512) {
-          modelAbort.abort()
-        }
-      }
-    }
-
-    if (visible.length === 0) return
-    const startUnit = text.releasedUnits
-    text.releasedUnits += visible.length
-
-    const visibleChars = Array.from(visible)
-    const remaining = initial.maxReplyChars - text.captionChars
-    let clampedVisible = visible
-    if (visibleChars.length > remaining) {
-      const clamped = Math.max(0, remaining)
-      clampedVisible = visibleChars.slice(0, clamped).join('')
-      text.captionChars += clamped
-      text.clamped = true
-      modelAbort.abort()
-    } else {
-      text.captionChars += visibleChars.length
-    }
-    if (clampedVisible.length === 0 || signal.aborted) return
-
-    const endUnit = startUnit + clampedVisible.length
-    let cursor = 0
-    while (text.emotionQueue.length > 0 && text.emotionQueue[0]!.atUnit < endUnit) {
-      const marker = text.emotionQueue.shift()!
-      let localUnit = Math.max(cursor, marker.atUnit - startUnit)
-      if (localUnit > cursor && localUnit < clampedVisible.length) {
-        const prevCode = clampedVisible.charCodeAt(localUnit - 1)
-        const nextCode = clampedVisible.charCodeAt(localUnit)
-        if (prevCode >= 0xd800 && prevCode <= 0xdbff && nextCode >= 0xdc00 && nextCode <= 0xdfff) {
-          localUnit -= 1
-        }
-      }
-      if (localUnit > cursor) {
-        const slice = clampedVisible.slice(cursor, localUnit)
-        text.caption += slice
-        emitText(slice)
-        if (!signal.aborted) await sentences.append(slice)
-        cursor = localUnit
-      }
-      if (signal.aborted) return
-      text.emotion = marker.tag
-      await sentences.switchEmotion(marker.tag)
-      if (signal.aborted) return
-    }
-    if (cursor < clampedVisible.length && !signal.aborted) {
-      const rest = clampedVisible.slice(cursor)
-      text.caption += rest
-      emitText(rest)
-      if (!signal.aborted) await sentences.append(rest)
-    }
-  }
-
   private async run(decision: Decision): Promise<void> {
     const abort = new AbortController()
     const playback = new PlaybackSession(decision.id, this.deps.device, () => {
@@ -848,24 +684,11 @@ export class TurnCoordinator {
       retryUnplayedPaid: false,
     }
     this.active = turn
-    const text: TurnText = {
-      emotion: decision.priority >= 3 ? 'happy' : 'neutral',
-      hasQueuedNonWhitespace: false,
-      tagBuffer: '',
-      safetyBuffer: '',
-      queuedUnits: 0,
-      releasedUnits: 0,
-      emotionQueue: [],
-      blocked: false,
-      midTurnBlocked: false,
-      caption: '',
-      captionChars: 0,
-      clamped: false,
-    }
+    const emotion = decision.priority >= 3 ? 'happy' : 'neutral'
     const fastFirstClause = Boolean(this.deps.tts.segmentText) && this.deps.config.ttsPlaybackMode !== 'sentence'
     const sentences = new SentenceStream(
       decision.id,
-      text.emotion,
+      emotion,
       initial.minSentenceChars,
       initial.maxSentenceChars,
       false,
@@ -876,6 +699,25 @@ export class TurnCoordinator {
       }
     )
     const modelAbort = new AbortController()
+    const text = new TurnTextStream(emotion, {
+      sentences,
+      signal: turn.abort.signal,
+      modelAbort,
+      safety: this.safety,
+      blockedReply: this.deps.config.blockedReply,
+      emitText: visible => this.emit({ type: 'control', ...control(), text_chunk: visible }),
+      onBlocked: () => {
+        this.deps.metrics.count('safety.blocked')
+        this.deps.observe('safety', { type: 'blocked', id: decision.id })
+        if (!turn.tailAbort) modelAbort.abort()
+      },
+      onCutoff: () => {
+        turn.abort.abort()
+        void turn.playback.cutoff()
+        // Clear captions and reconnect snapshots before waiting for the provider tail.
+        this.emit({ type: 'BARGE_IN', id: decision.id, reason: 'safety' })
+      },
+    })
     const cancelModel = () => {
       // A safety cutoff after finish_reason still owes the provider's error/usage tail.
       if (!text.midTurnBlocked || !turn.tailAbort) modelAbort.abort()
@@ -917,22 +759,6 @@ export class TurnCoordinator {
     this.emit({ type: 'STATE_THINKING', id: decision.id })
     this.emit({ type: 'control', ...control() })
 
-    const onBlock = () => {
-      if (!text.blocked) {
-        text.blocked = true
-        this.deps.metrics.count('safety.blocked')
-        this.deps.observe('safety', { type: 'blocked', id: decision.id })
-        if (!turn.tailAbort) modelAbort.abort()
-      }
-      // The fallback itself can be blocked at synthesis, after its caption was published.
-      if (text.captionChars > 0 && !turn.abort.signal.aborted) {
-        text.midTurnBlocked = true
-        turn.abort.abort()
-        void turn.playback.cutoff()
-        // Clear visible captions and reconnect snapshots before waiting for the provider tail.
-        this.emit({ type: 'BARGE_IN', id: decision.id, reason: 'safety' })
-      }
-    }
     // Local previews and demos keep their own playback path without the live word list.
     this.deps.tts.voice = snapshot.voice
     const pipeline = new TTSPipeline(
@@ -942,17 +768,9 @@ export class TurnCoordinator {
       this.deps.config,
       event => this.deps.observe('pipeline', event),
       undefined,
-      this.safety.active ? { filter: this.safety, onBlock } : undefined
+      this.safety.active ? { filter: this.safety, onBlock: text.block } : undefined
     )
 
-    const output: TurnOutput = {
-      text,
-      sentences,
-      signal: turn.abort.signal,
-      modelAbort,
-      emitText: visible => this.emit({ type: 'control', ...control(), text_chunk: visible }),
-      onBlock,
-    }
     let thinkingEnded = false
     let ending: 'done' | 'truncated' | 'interrupted' = 'truncated'
     let paidOutcome: PaidOutcome = 'failed'
@@ -997,9 +815,7 @@ export class TurnCoordinator {
     const finishAudio = async (complete: boolean) => {
       endThinking()
       if (!turn.abort.signal.aborted) {
-        // A cut stream can end inside an emotion marker or a UTF-16 pair.
-        if (modelAbort.signal.aborted || !complete) text.tagBuffer = ''
-        await this.showText('', true, output)
+        await text.finish(complete)
         // No caption after the final safety check means no fallback was queued for synthesis.
         turn.filteredWithoutReply = text.blocked && !text.caption
       }
@@ -1074,7 +890,7 @@ export class TurnCoordinator {
             endThinking()
             watchdog.beginAppend()
             try {
-              await this.showText(event.delta, false, output)
+              await text.append(event.delta)
             } finally {
               watchdog.endAppend()
             }
