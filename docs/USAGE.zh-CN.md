@@ -295,15 +295,13 @@ BliveChat 与 Web 直连共用聚合窗口、回复优先级和抢占限频。�
 
 ### 通用插件 V1
 
-**直播梗百科**。在项目根目录启动新内核，选中弹幕或 SC 后补充最多两条本地资料。「插件 → meme-wiki → 管理明细」支持修改和测试。首次保存以[内置词库](../plugins/meme-wiki/entries.json)为底本，在当前运行目录创建 `plugins/meme-wiki/entries.json`。默认完整路径为 `runtime/plugins/meme-wiki/entries.json`。升级前请备份自己维护的词库，迁移方式见[插件接入指南](PLUGIN-HOOKS.zh-CN.md)。
+**直播梗百科**。双击 `启动桌面.cmd`，打开「插件 → 梗百科 → 启用梗百科」。首次默认停用，不启动插件进程。开启后默认只做被动匹配，选中弹幕或 SC 后补充最多两条本地资料，不增加模型请求。模型主动查询需单独打开，允许模型查询梗义和例句，可能延迟首句，实际调用时多一次模型请求。
 
-```powershell
-.\启动桌面.cmd --plugins-config plugins/meme-wiki/plugins.json
-```
+「管理明细」支持修改和测试。首次保存以[内置词库](../plugins/meme-wiki/entries.json)为底本，在当前运行目录创建 `plugins/meme-wiki/entries.json`。默认完整路径为 `runtime/plugins/meme-wiki/entries.json`。升级前请备份自己维护的词库，迁移方式见[插件接入指南](PLUGIN-HOOKS.zh-CN.md)。
 
 [插件接入指南](PLUGIN-HOOKS.zh-CN.md)包含事件订阅与过滤、模型请求前补充资料、具名工具调用与结果回传，以及默认关闭的 `POST /v1/events`。可选清单 `plugins/meme-wiki/with-tools.json` 授予两个查询工具，模型主动调用会多一次请求。原 V1 插件可沿用原有权限和握手。
 
-加 `--plugins-config <文件>` 启用本地插件。下面用独立端口和运行目录加载两个示例。启动前按上面的环境准备完成候选配置所需的模型和音色。
+加 `--plugins-config <文件>` 时仅加载指定清单，保留清单授权和原有开关记录。下面用独立端口和运行目录加载两个示例。启动前按上面的环境准备完成候选配置所需的模型和音色。
 
 ```powershell
 npm run dev -- --config config.local.json --runtime-dir runtime/plugin-v1 --port 18787 --plugins-config plugins/examples/plugins.json
@@ -311,7 +309,7 @@ npm run dev -- --config config.local.json --runtime-dir runtime/plugin-v1 --port
 
 `stage-caption` 把舞台快照和字幕、情绪、播放事件写到内核的 stderr。`chat-greeting` 等 TTS 和音频设备首次就绪后提交一条普通聊天并打印 `chat.result`。`ok: true` 表示消息已交给内核输入入口。是否回复取决于去重、插件过滤、调度和 LLM 状态。`--input` 回放模式下，聊天提交返回 `replay_read_only`。
 
-桌面版可以用 `.\启动桌面.cmd --plugins-config plugins/examples/plugins.json` 启动。参数只在新内核启动时生效，复用内核时以该内核实际加载的清单为准。未指定清单时默认不加载插件。
+桌面版可以用 `.\启动桌面.cmd --plugins-config plugins/examples/plugins.json` 启动。参数只在新内核启动时生效，复用内核时以该内核实际加载的清单为准。回放未指定清单时不加载插件。
 
 Windows 下每代插件由一个独立的 Python 进程监督，使用内核的 `python` 配置和标准库。停止、停用、重启或插件异常退出时，同一 Job Object 内的后代也会退出。需要独立常驻的服务应单独启动。监督进程不可用时插件页会报错。
 
@@ -324,7 +322,9 @@ Windows 下每代插件由一个独立的 Python 进程监督，使用内核的 
 | 停止 | 仅停止该插件并取消重试 | 自动启动 |
 | 启动 / 重启 | 拉起新进程，重新握手，重置重试次数 | 保持原设置 |
 
-开关记录在 `--runtime-dir` 下的 `plugins-<清单路径哈希>.json`，只保存停用的插件 ID。清单和相对路径按清单的真实位置解析。Windows 下，同一清单通过不同大小写、符号链接或目录联接访问时共用一份设置。移动清单或改用其他运行目录会使用独立设置。
+内置梗百科的启用、被动匹配和模型主动查询开关保存在 `--runtime-dir` 下的 `plugins-builtin.json`。调整功能会重启运行中的梗百科，已停止或停用时只保存选择。
+
+自定义清单的开关记录在 `--runtime-dir` 下的 `plugins-<清单路径哈希>.json`，只保存停用的插件 ID。清单和相对路径按清单的真实位置解析。Windows 下，同一清单通过不同大小写、符号链接或目录联接访问时共用一份设置。移动清单或改用其他运行目录会使用独立设置。
 
 首次升级建议沿用原来的启动路径。没有新版状态文件时，内核会从本次启动路径和清单真实路径对应的旧文件中合并停用记录，原子写入新版文件并保留旧文件。此后以新版文件为准。无法匹配的旧文件不会自动合并，内核日志会提示核对启用状态。匹配到的状态文件损坏时，该清单中的插件都不会启动。面板只显示简要错误，详细信息请查内核日志。
 
