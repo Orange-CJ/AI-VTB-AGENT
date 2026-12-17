@@ -81,7 +81,7 @@ node tools/accept.mjs tts --config config.local.json --text "晚上好呀，听�
 
 ## 反馈硬件兼容性
 
-欢迎在 [GitHub Issues](https://github.com/Orange-CJ/AI-VTB-AGENT/issues) 分享成功或失败的实测结果，尤其是 RTX 30 系、40 系和 6 GB 显卡。请写明项目版本或提交号、Windows 版本、显卡型号（台式机或笔记本）、显存容量和驱动版本，以及能否编译、启动、连续播音和同时录制 OBS。
+欢迎[填写硬件兼容性反馈表](https://github.com/Orange-CJ/AI-VTB-AGENT/issues/new?template=hardware-compatibility.yml)，尤其是使用 RTX 30 系、40 系或 6 GB 显卡的朋友。编译失败、只试听过一句或已经用 OBS 连续录制，都可以反馈。也可以先[查看已有反馈](https://github.com/Orange-CJ/AI-VTB-AGENT/issues?q=is%3Aissue+%22%E7%A1%AC%E4%BB%B6%E5%85%BC%E5%AE%B9%E6%80%A7%22+in%3Atitle)。
 
 遇到问题时，请附上失败的步骤和去掉个人信息的报错片段。请勿上传配置文件、密钥、登录链接或真实弹幕。
 

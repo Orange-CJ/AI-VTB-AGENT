@@ -1,0 +1,90 @@
+name: 硬件兼容性反馈
+description: 分享显卡实测结果，尤其欢迎 RTX 30 系、40 系和 6 GB 显卡。成功或失败都可以提交。
+title: "[硬件兼容性] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请在标题补上显卡型号和结果，例如「RTX 3060 Laptop 6 GB，连续播音正常」。
+        只填实际测过的情况即可，无需开播。多卡机器请填写运行语音模型的那张卡。
+        **Issue 会公开显示。** 请勿上传配置文件、完整日志、密钥、Cookie、登录链接、录音或真实弹幕。
+
+  - type: input
+    id: gpu
+    attributes:
+      label: 显卡型号、显存和驱动版本
+      description: 在 PowerShell 运行 `nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader`，复制对应的一行。命令不可用时可手填，注明台式机或笔记本。
+      placeholder: 例如 GeForce RTX 4060 Laptop GPU，8 GB，驱动版本……
+    validations:
+      required: true
+
+  - type: input
+    id: system
+    attributes:
+      label: 操作系统和系统内存
+      placeholder: 例如 Windows 11 24H2 x64，32 GB 内存
+    validations:
+      required: true
+
+  - type: input
+    id: revision
+    attributes:
+      label: 项目版本或提交号
+      description: 在项目目录运行 `git rev-parse --short HEAD`。如果下载的是 ZIP，可填写分支名和下载日期。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: build
+    attributes:
+      label: 原生语音程序编译结果
+      description: 包括 CosyVoice 原生库和 Worker。只运行了 `npm run build` 请选“未测试”。
+      options:
+        - 原生库和 Worker 均编译成功
+        - 原生库编译失败
+        - 原生库成功，Worker 编译失败
+        - 只编译了原生库，成功
+        - 使用已有程序，未自行编译
+        - 未测试
+    validations:
+      required: true
+
+  - type: input
+    id: cuda-arch
+    attributes:
+      label: CUDA 构建目标（选填）
+      description: 可填写构建日志中 `Cosy CUDA architectures` 后的值。如果手动指定了 `-CudaArch`，请注明。
+      placeholder: 例如自动探测 86，或手动指定 89
+
+  - type: dropdown
+    id: speech
+    attributes:
+      label: 本机语音合成和播放
+      description: 请按实际听到的声音选择。`doctor` 通过只能说明预检成功。
+      options:
+        - 连续播音正常
+        - 短句能听到，未测连续播音
+        - 能听到声音，但有断音、卡顿或异常退出
+        - Worker 启动或加载模型失败
+        - Worker 已就绪，但合成失败或听不到声音
+        - 未测试
+    validations:
+      required: true
+
+  - type: dropdown
+    id: obs
+    attributes:
+      label: 同时使用 OBS 录制的结果
+      options:
+        - 录制文件中画面和声音均正常
+        - 录制时出现异常
+        - 未测试
+    validations:
+      required: true
+
+  - type: textarea
+    id: observations
+    attributes:
+      label: 测试条件、表现或报错（选填）
+      description: 成功时可补充语音权重文件名、播音时长、显存峰值和 OBS 录制设置。失败时请写明操作步骤和首条关键报错，删去用户名、私人路径和凭据。
+      placeholder: 例如使用示例权重，开着 Live2D 和 OBS 录制 1080p30，连续播音 10 分钟，偶尔在句首断音。
