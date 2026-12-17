@@ -378,3 +378,23 @@ test('delivery markers survive persistence and summary input excludes unconfirme
   assert.match(summarized, /确认内容/)
   assert.doesNotMatch(summarized, /未播放的旧字幕|假回复/)
 })
+
+test('ContextManager retries a failed batch once on the next commit', async () => {
+  let calls = 0
+  const context = new ContextManager(async (_, batch) => {
+    calls++
+    assert.deepEqual(batch.map(pair => pair.id), Array.from({ length: initial.summaryBatch }, (_, i) => String(i)))
+    if (calls === 1) throw new Error('summary unavailable')
+    return '已恢复'
+  })
+  for (let i = 0; i < initial.contextTurns + initial.summaryBatch; i++) {
+    context.commit({ id: String(i), ask: '问', said: '答', ending: 'done' })
+  }
+  await new Promise<void>(done => setImmediate(done))
+  assert.equal(calls, 1)
+  assert.equal(context.droppedSummaryPairs, 0)
+  context.commit({ id: 'next', ask: '问', said: '答', ending: 'done' })
+  await new Promise<void>(done => setImmediate(done))
+  assert.equal(calls, 2)
+  assert.equal(context.exportState().summary, '已恢复')
+})

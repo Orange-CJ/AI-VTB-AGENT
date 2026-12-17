@@ -622,3 +622,17 @@ test('DanmakuClient automatically restarts worker after unexpected exit and resu
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('B09 original GUARD_BUY fixture preserves the same tiers on Web and BliveChat', () => {
+  const config = makeDummyConfig()
+  const guard = (level?: number) => normalizeWorld({
+    cmd: 'GUARD_BUY', data: { uid: 123, username: 'fixture', num: 2, guard_level: level, gift_name: '总督' },
+  }, 1, 'bilibili', config.room, config)
+  for (const [level, name] of [[1, '总督'], [2, '提督'], [3, '舰长']] as const) {
+    const bridge = normalizeWorld({ kind: 'guard', id: 'fixture', open_id: 'fixture', nickname: 'fixture', level }, 1, 'blivechat-open', config.room, config)
+    assert.equal(guard(level)!.text, `开通${name} 2 个月`)
+    assert.equal(bridge!.text, `开通${name}`)
+    assert.deepEqual(bridge!.tags, guard(level)!.tags)
+  }
+  assert.equal(guard()!.text, '开通大航海 2 个月')
+})

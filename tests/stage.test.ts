@@ -898,3 +898,17 @@ test('startLive2DModelLoad disposes Cubism internalModel once on abort after mod
   assert.equal(protectedBase.destroyed, false)
   assert.ok(PIXI.utils.TextureCache[texUrl])
 })
+
+test('B07 original throwing storage getter falls back cleanly', t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    get() { throw new DOMException('fixture', 'SecurityError') },
+  })
+  t.after(() => {
+    if (original === undefined) Reflect.deleteProperty(globalThis, 'localStorage')
+    else Object.defineProperty(globalThis, 'localStorage', original)
+  })
+  assert.equal(loadStoredCalibration('default'), null)
+  assert.equal(loadStoredCalibration('default', null), null)
+})

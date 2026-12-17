@@ -1406,3 +1406,15 @@ test('StandaloneWSServer does not block serialized controls while PREVIEW is in 
     await server.close()
   }
 })
+
+test('B10 production rejects localhost Vite origin', async () => {
+  const hub = new StandaloneWSServer({ settings: baseSettings, token: 'review-token', metrics: new Metrics(), onCommand: async () => {}, voices: [], modelUrl: '' })
+  await hub.listen(0)
+  const port = hub.boundPort
+  try {
+    const status = await new Promise<number>(resolve => {
+      request({ hostname: '127.0.0.1', port, path: '/health', headers: { Origin: 'http://127.0.0.1:5173' } }, res => { res.resume(); resolve(res.statusCode!) }).end()
+    })
+    assert.equal(status, 403)
+  } finally { await hub.close() }
+})

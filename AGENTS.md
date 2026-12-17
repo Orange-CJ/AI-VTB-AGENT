@@ -15,12 +15,12 @@
 
 | 改动 | 先读 | 相关回归 |
 | --- | --- | --- |
-| 启动参数、桌面连接 | `server/config-source.mjs`、`desktop/cli.mjs`、`desktop/main.mjs` | `tests/gpt-review-fixes.test.ts`、`tests/desktop-auth.test.ts` |
+| 启动参数、桌面连接 | `server/config-source.mjs`、`desktop/cli.mjs`、`desktop/main.mjs` | `tests/desktop-cli.test.ts`、`tests/desktop-auth.test.ts` |
 | 弹幕来源 | `server/DanmakuInputManager.ts`、`server/BliveChatInput.ts`、`workers/bili.py`、`workers/blivechat.py` | `tests/blivechat.test.ts`、`tests/blivechat_bridge_test.py`、`tests/bili_cookie_test.py` |
-| 选题、付费顺序、撤回 | `server/DanmakuClient.ts`、`server/Window.ts`、`server/ReplyQueue.ts` | `tests/danmaku.test.ts`、`tests/memory-and-revocation.test.ts` |
-| 生成、打断、记忆 | `server/TurnCoordinator.ts`、`server/ContextManager.ts` | `tests/turn.test.ts`、`tests/context.test.ts` |
+| 选题、付费顺序、撤回 | `server/DanmakuClient.ts`、`server/Window.ts`、`server/ReplyQueue.ts` | `tests/danmaku.test.ts`、`tests/turn-queue.test.ts`、`tests/turn-revocation.test.ts`、`tests/memory-and-revocation.test.ts` |
+| 生成、打断、记忆 | `server/TurnCoordinator.ts`、`server/ContextManager.ts` | `tests/turn.test.ts`、`tests/turn-preemption.test.ts`、`tests/turn-provider.test.ts`、`tests/context.test.ts` |
 | 合成、播放回执 | `server/TTSPipeline.ts`、`server/PlaybackSession.ts`、`server/DeviceSink.ts` | `tests/tts.test.ts`、`tests/device.test.ts`、`tests/turn.test.ts` |
-| 操作台、舞台与 OBS | `server/StandaloneWSServer.ts`、`web/src/stageController.ts`、`web/src/Live2DHost.ts` | `tests/ws.test.ts`、`tests/stage-transitions.test.ts` |
+| 操作台、舞台与 OBS | `server/StandaloneWSServer.ts`、`web/src/stageController.ts`、`web/src/Live2DHost.ts` | `tests/ws.test.ts`、`tests/stage-sync.test.ts`、`tests/stage-transitions.test.ts` |
 | 本地插件 | `contracts/plugin.ts`、`server/PluginHost.ts`、`server/PluginRPC.ts` | `tests/plugin-host.test.ts`、`tests/plugin-hooks.test.ts` |
 
 内核从 [server/main.ts](server/main.ts) 组装各模块。跨进程改动先顺着[一条弹幕的处理路径](ARCHITECTURE.zh-CN.md)找到两端。

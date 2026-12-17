@@ -4,11 +4,14 @@ import { EventEmitter, once } from 'node:events'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { audioFormat } from '../contracts/index'
+import { audioFormat, type AudioChunk, type Payload, type Sentence, type ServerPayloads } from '../contracts/index'
+import { ContextManager } from '../server/ContextManager'
+import { TurnCoordinator } from '../server/TurnCoordinator'
+import { Window } from '../server/Window'
 import { Metrics } from '../server/Metrics'
 import { DeviceSink } from '../server/DeviceSink'
 import { WorkerProcess } from '../server/WorkerProcess'
-import { makeDummyConfig, waitForWorker } from './fixtures'
+import { baseSettings, makeDummyConfig, waitForWorker } from './fixtures'
 import { setTimeout as delay } from 'node:timers/promises'
 
 test('DeviceSink rejects fractional credit and non-finite device clocks', async () => {
@@ -85,6 +88,127 @@ test('ready timeout replaces the silent worker, drains only the final tap and ac
   assert.equal((await submit)[0].sampleCount, 1)
   await sink.close()
   assert.deepEqual(taps, [2])
+})
+
+test('S1 TurnCoordinator playLocal fails when device loses readiness mid-synthesis and recovers on restart', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'vtuber-s1-turn-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const published: Payload<ServerPayloads>[] = []
+  let deviceReady = true
+  const device = {
+    get ready() { return deviceReady },
+    pid: 1,
+    filler: () => false,
+    submit: async () => {
+      if (!deviceReady) return false
+      deviceReady = false
+      return true
+    },
+    end: async () => true,
+    cutoff: async () => {},
+  }
+  const coordinator = new TurnCoordinator({
+    config: makeDummyConfig(),
+    runtimeDirectory: dir,
+    metrics: new Metrics(),
+    context: new ContextManager(async () => ''),
+    tts: {
+      ready: true,
+      voice: 'bench',
+      productionRtf: 1,
+      segmentText: false,
+      firstBufferSec: 0,
+      async *synthesize(_s: Sentence, _sig: AbortSignal): AsyncGenerator<AudioChunk> {
+        yield { samples: Float32Array.of(0.1, 0.2), sampleRate: audioFormat.sampleRate }
+        // Simulate fast device restart before second chunk arrives
+        deviceReady = true
+        yield { samples: Float32Array.of(0.3, 0.4), sampleRate: audioFormat.sampleRate }
+      },
+    },
+    device,
+    voices: ['bench'],
+    initialSettings: { ...baseSettings },
+    initialStageState: {},
+    shutdownSignal: new AbortController().signal,
+    observe: () => {},
+    auditDirectory: null,
+  })
+  coordinator.attach(
+    { publish: e => published.push(e), updateSettings() {}, updateStageState() {} },
+    new Window(new Metrics(), coordinator.schedule, coordinator.canTriggerFiller)
+  )
+
+  await coordinator.handleCommand({ type: 'PREVIEW', requestId: 'prev-s1', voice: 'bench' })
+  const done = published.find((e): e is Payload<ServerPayloads, 'speak_done'> => e.type === 'speak_done')
+  const ack = published.find((e): e is Payload<ServerPayloads, 'ack'> => e.type === 'ack' && e.requestId === 'prev-s1')
+  assert.equal(done?.ok, false)
+  assert.equal(done?.cancelled, false)
+  assert.equal(ack?.ok, false)
+})
+
+test('S1 DeviceSink rejects cross-epoch submit and end after worker restart while accepting next turn', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'vtuber-s1-dev-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const scriptPath = join(dir, 'restart-device.mjs')
+  await writeFile(
+    scriptPath,
+    [
+      "import { readFileSync, writeFileSync } from 'node:fs'",
+      "import { createInterface } from 'node:readline'",
+      `const runFile = ${JSON.stringify(join(dir, 'run.txt'))}`,
+      'let run = 0; try { run = Number(readFileSync(runFile, "utf8")) || 0 } catch {}',
+      'writeFileSync(runFile, String(++run))',
+      'console.log(JSON.stringify({ type: "ready", fillers: false }))',
+      'console.log(JSON.stringify({ type: "capacity", samples: 1920 }))',
+      'for await (const line of createInterface({ input: process.stdin })) {',
+      '  const msg = JSON.parse(line)',
+      '  if (msg.type === "submit") {',
+      '    if (run === 1) process.exit(1)',
+      '    console.log(JSON.stringify({ type: "capacity", samples: msg.sampleCount }))',
+      '  } else if (msg.type === "end") {',
+      '    console.log(JSON.stringify({ type: "ended", id: msg.id, ts: Date.now() }))',
+      '  }',
+      '}',
+    ].join('\n'),
+    'utf8'
+  )
+
+  let readyCount = 0
+  const readyEvents = new EventEmitter()
+  const sink = new DeviceSink(
+    makeDummyConfig({ python: process.execPath }),
+    new Metrics(),
+    () => {},
+    () => {},
+    null,
+    {
+      stallMs: 500,
+      cutoffMs: 500,
+      workerArgs: [scriptPath],
+      onWorkerReady: (_pid, launch) => {
+        readyCount = launch
+        readyEvents.emit('ready', launch)
+      },
+    }
+  )
+  t.after(() => sink.close())
+  sink.start()
+  await once(readyEvents, 'ready', { signal: AbortSignal.timeout(3000) })
+
+  const signal = AbortSignal.timeout(4000)
+  const chunk: AudioChunk = { samples: Float32Array.of(0.1, 0.2), sampleRate: audioFormat.sampleRate }
+  assert.equal(await sink.submit(chunk, { id: 'turn-old', index: 0, text: 'a', emotion: 'neutral' }, signal), true)
+
+  // Wait for crashed worker #1 to respawn as worker #2
+  while (readyCount < 2 || !sink.ready) {
+    await new Promise(r => setTimeout(r, 20))
+  }
+  assert.equal(await sink.submit(chunk, { id: 'turn-old', index: 1, text: 'b', emotion: 'neutral' }, signal), false)
+  assert.equal(await sink.end('turn-old'), false)
+
+  // A fresh turn on worker #2 succeeds normally
+  assert.equal(await sink.submit(chunk, { id: 'turn-new', index: 0, text: 'c', emotion: 'neutral' }, signal), true)
+  assert.equal(await sink.end('turn-new'), true)
 })
 
 test('closing before device ready cancels startup recovery', async () => {

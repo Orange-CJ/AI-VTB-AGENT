@@ -125,3 +125,32 @@ test('OP03 kernel reports shutdown phases and preserves the startup failure', as
     assert.ok(report.phasesMs[stage] >= 0 && report.phasesMs[stage] <= report.elapsedMs, stage)
   }
 })
+
+test('B9 repeated signal forces exit while graceful shutdown is pending', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'vtuber-review-signals-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  // Keep main's cwd inside the fixture and fire both signals during startup.
+  const child = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), '--input-type=module', '-e', `
+    import { writeSync } from 'node:fs'
+    process.chdir = () => {}
+    process.on('newListener', name => {
+      if (name === 'SIGINT') queueMicrotask(() => {
+        process.emit('SIGINT')
+        writeSync(1, 'first signal returned')
+        try {
+          process.emit('SIGINT')
+        } finally {
+          // A thrown listener must not pass as an intentional exit(1).
+          process.exit(2)
+        }
+      })
+    })
+    await import(${JSON.stringify(new URL('../server/main.ts', import.meta.url).href)})
+  `], { cwd, windowsHide: true, timeout: 10000 })
+  let stdout = '', stderr = ''
+  child.stdout.on('data', chunk => { stdout += chunk })
+  child.stderr.on('data', chunk => { stderr += chunk })
+  const [code] = await once(child, 'close')
+  assert.equal(stdout, 'first signal returned', stderr)
+  assert.equal(code, 1, stderr)
+})

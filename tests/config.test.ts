@@ -279,3 +279,11 @@ test('token and ready marker writes retry locks and remove unpublished temp file
   }
   assert.deepEqual((await readdir(dir)).sort(), ['operator-token', 'stage-ready'])
 })
+
+test('saveSettings creates a fresh instance directory', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'vtuber-save-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const instance = join(root, 'nested/instance')
+  await saveSettings(baseSettings, instance)
+  assert.deepEqual(JSON.parse(await readFile(join(instance, 'settings.json'), 'utf8')), baseSettings)
+})

@@ -211,7 +211,7 @@ Invoke-WebRequest -Method Post -Uri 'http://127.0.0.1:8787/v1/events' -Headers @
 
 ```powershell
 npm run check
-node --import tsx --test tests/plugin-host.test.ts tests/plugin-hooks.test.ts tests/llm.test.ts tests/turn.test.ts
+node --import tsx --test tests/plugin-host.test.ts tests/plugin-hooks.test.ts tests/llm.test.ts tests/turn-tools.test.ts
 ```
 
 测试使用本机插件子进程与模拟流式模型服务，不消费线上模型额度。

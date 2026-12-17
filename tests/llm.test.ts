@@ -2,9 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { setTimeout as delay } from 'node:timers/promises'
 import { normalizeChunk } from '../contracts/wire'
 import { LLMStreamWorker, makeSummarizer } from '../server/LLMStreamWorker'
 import { baseSettings } from './fixtures'
+import { loopback } from './fixtures/http'
 
 test('summary prompts keep local identifiers out of model input without changing the revocation batch', async t => {
   const send = t.mock.method(LLMStreamWorker.prototype, 'summarize', async () => '已摘要')
@@ -274,4 +277,76 @@ test('invalid tool selection never executes a call or leaks unfinished text on E
     assert.deepEqual(events, ['error'])
     assert.equal(invocations, 0)
   }
+})
+
+const prompt = [{ role: 'user', content: 'fixture' }] as const
+const sse = (delta: object, finish_reason: string | null) =>
+  `data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`
+
+test('B04 original upstream finish reasons survive transport along with usage', async t => {
+  for (const reason of ['length', 'insufficient_system_resource', 'content_filter', 'stop']) {
+    const port = await loopback(t, (request, response) => {
+      request.resume()
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      response.end(sse({ content: '前缀' }, null) + sse({}, reason) +
+        'data: {"choices":[],"usage":{"completion_tokens":5}}\n\ndata: [DONE]\n\n')
+    })
+    const worker = new LLMStreamWorker('fixture-only', baseSettings, AbortSignal.timeout(2000), {
+      url: `http://127.0.0.1:${port}`, model: 'fixture',
+    })
+    const actual = []
+    for await (const event of worker.stream(prompt)) actual.push(event)
+    assert.deepEqual(actual, [
+      { type: 'text', delta: '前缀' },
+      { type: 'done', finishReason: reason, usage: { completion_tokens: 5 } },
+    ])
+    t.diagnostic(`${reason} preserved; usage=5`)
+  }
+})
+
+test('B05 original [DONE] on an open response closes without a second chunk', async t => {
+  let transportClosed = false
+  const port = await loopback(t, (request, response) => {
+    request.resume()
+    response.on('close', () => { transportClosed = true })
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    response.write(sse({ content: '完成' }, null) + sse({}, 'stop') + 'data: [DONE]\n\n')
+  })
+  const worker = new LLMStreamWorker('fixture-only', baseSettings, AbortSignal.timeout(3000), {
+    url: `http://127.0.0.1:${port}`, model: 'fixture',
+  })
+  const iterator = worker.stream(prompt)
+  assert.deepEqual((await iterator.next()).value, { type: 'text', delta: '完成' })
+  const next = await Promise.race([iterator.next(), delay(250, 'waiting')])
+  assert.deepEqual(next, { done: false, value: { type: 'done', finishReason: 'stop' } })
+  assert.equal((await iterator.next()).done, true)
+  const deadline = performance.now() + 750
+  while (!transportClosed && performance.now() < deadline) await delay(10)
+  assert.equal(transportClosed, true)
+  t.diagnostic('same open HTTP fixture delivered done with no additional bytes, and the transport closed')
+})
+
+test('R6 LLMStreamWorker strips only one optional SSE space on final unterminated chunk', async t => {
+  const server = createServer((req, res) => {
+    req.resume()
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write('data: {"choices":[{"delta":{"content":"A"},"finish_reason":null}]}\n\n')
+    res.end('data:  {"choices":[{"delta":{"content":"B"},"finish_reason":"stop"}]}')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const port = (server.address() as AddressInfo).port
+
+  const worker = new LLMStreamWorker('fixture-key', baseSettings, AbortSignal.timeout(2000), {
+    url: `http://127.0.0.1:${port}/v1/chat/completions`,
+    model: 'deepseek-flash',
+  })
+  const events = []
+  for await (const event of worker.stream([{ role: 'user', content: 'hi' }])) events.push(event)
+  assert.deepEqual(events, [
+    { type: 'text', delta: 'A' },
+    { type: 'text', delta: 'B' },
+    { type: 'done', finishReason: 'stop' },
+  ])
 })

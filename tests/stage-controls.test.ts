@@ -1,33 +1,15 @@
 import assert from 'node:assert/strict'
-import { EventEmitter, once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import test, { type TestContext } from 'node:test'
-import { audioFormat, type AudioChunk, type Payload, type Sentence, type ServerPayloads } from '../contracts/index'
-import { parseDesktopArgs } from '../desktop/cli.mjs'
-import { ContextManager } from '../server/ContextManager'
-import { DeviceSink } from '../server/DeviceSink'
-import { LLMStreamWorker } from '../server/LLMStreamWorker'
-import { Metrics } from '../server/Metrics'
-import { TurnCoordinator } from '../server/TurnCoordinator'
-import { Window } from '../server/Window'
+import test from 'node:test'
 import { Bus } from '../web/src/bus'
-import {
-  assignCalibration,
-  defaultCalibration,
-  loadStoredViewport,
-  parseViewportData,
-} from '../web/src/calibration'
+import { assignCalibration, defaultCalibration, loadStoredViewport, parseViewportData, saveStoredViewport } from '../web/src/calibration'
 import { FrameStore } from '../web/src/FrameState'
 import { Beat } from '../web/src/layers/Beat'
 import { Emotion } from '../web/src/layers/Emotion'
 import { GazeSpring } from '../web/src/layers/GazeSpring'
+import { Live2DHost } from '../web/src/Live2DHost'
 import type { PanelContext } from '../web/src/panels/shared'
 import { RoutingStore, ThinkingStore, ViewportStore } from '../web/src/state/panelStores'
-import { baseSettings, makeDummyConfig } from './fixtures'
+import { baseSettings } from './fixtures'
 
 class MockElement {
   className = ''
@@ -69,12 +51,6 @@ class MockElement {
     if (type === 'input' && this.oninput) this.oninput()
     if (type === 'click' && this.onclick) this.onclick()
   }
-}
-
-function collectElements(root: MockElement): MockElement[] {
-  const result: MockElement[] = [root]
-  for (const child of root.children) result.push(...collectElements(child))
-  return result
 }
 
 test('W1 assignCalibration preserves head/lid references so live GazeSpring and Beat pick up stiffness edits', () => {
@@ -158,6 +134,55 @@ test('W2 EnvelopePlayer resets active after filler envelope decays so thinking a
   const afterFiller = store.frame(now, 1 / 30, 1)
   assert.equal(afterFiller.speech, false)
   assert.equal(afterFiller.thinking, true)
+})
+
+test('Live2DHost stops dragging when the captured pointer is lost', () => {
+  const canvas = Object.assign(new EventTarget(), { style: { cursor: '' }, setPointerCapture() {}, hasPointerCapture: () => false })
+  const host: any = Object.assign(Object.create(Live2DHost.prototype), {
+    model: {}, activeUrl: 'a', pan: { panX: 0, panY: 0, zoom: 1 },
+    place() {}, app: { screen: { height: 1080 } }, bus: new Bus(),
+  })
+  host.bus.on('viewport', (v: unknown) => host.receiveViewport(v))
+  host.enablePointerControls(canvas)
+  const down = () => canvas.dispatchEvent(Object.assign(new Event('pointerdown'), { button: 0, pointerId: 1, clientX: 0, clientY: 0 }))
+  down()
+  assert.equal(host.dragging, true)
+  const rollback = { modelId: 'a', panX: 12, panY: 0, zoom: 1 }
+  host.bus.emit('viewport', rollback)
+  assert.equal(host.pan.panX, 0)
+  canvas.dispatchEvent(Object.assign(new Event('lostpointercapture'), { pointerId: 1 }))
+  assert.equal(host.pan.panX, 12)
+  down()
+  host.bus.emit('viewport', { ...rollback, panX: 20 })
+  canvas.dispatchEvent(Object.assign(new Event('pointermove'), { pointerId: 1, clientX: 30, clientY: 0 }))
+  canvas.dispatchEvent(Object.assign(new Event('pointerup'), { pointerId: 1 }))
+  assert.equal(host.pan.panX, 42)
+  assert.equal(host.dragging, false)
+  assert.equal(canvas.style.cursor, 'grab')
+  host.unbindPointer()
+  down()
+  assert.equal(host.dragging, false)
+})
+
+test('P2-3 saveStoredViewport persists per-model stage drags across model switches and storage errors', () => {
+  const backing = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => backing.get(key) ?? null,
+    setItem: (key: string, value: string) => { backing.set(key, value) },
+  }
+  saveStoredViewport('/models/a/a.model3.json', { panX: 250, panY: -120, zoom: 1.8 }, storage)
+  saveStoredViewport('/models/b/b.model3.json', { panX: -40, panY: 60, zoom: 0.9 }, storage)
+  assert.deepEqual(loadStoredViewport('/models/a/a.model3.json', storage), { panX: 250, panY: -120, zoom: 1.8 })
+  assert.deepEqual(loadStoredViewport('/models/b/b.model3.json', storage), { panX: -40, panY: 60, zoom: 0.9 })
+
+  // Throwing storage and invalid bounds do not throw or corrupt
+  assert.doesNotThrow(() =>
+    saveStoredViewport('/models/a/a.model3.json', { panX: 1, panY: 2, zoom: 1 }, {
+      setItem() { throw new DOMException('blocked', 'SecurityError') },
+    })
+  )
+  saveStoredViewport('/models/c/c.model3.json', { panX: 0, panY: 0, zoom: 99 }, storage)
+  assert.equal(loadStoredViewport('/models/c/c.model3.json', storage), null)
 })
 
 test('W3 loadStoredViewport validates bounds, guards throwing localStorage, and Viewport updates on load_model', t => {
@@ -332,198 +357,4 @@ test('ThinkingStore clears stale reasoning when a subsequent turn emits text/met
   assert.equal(store.getSnapshot().reasoningText, '等待模型输出思考过程...')
   bus.emit('reasoning', { id: 'turn-c', delta: '新推理' })
   assert.equal(store.getSnapshot().reasoningText, '新推理')
-})
-
-test('S1 TurnCoordinator playLocal fails when device loses readiness mid-synthesis and recovers on restart', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'vtuber-s1-turn-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  const published: Payload<ServerPayloads>[] = []
-  let deviceReady = true
-  const device = {
-    get ready() { return deviceReady },
-    pid: 1,
-    filler: () => false,
-    submit: async () => {
-      if (!deviceReady) return false
-      deviceReady = false
-      return true
-    },
-    end: async () => true,
-    cutoff: async () => {},
-  }
-  const coordinator = new TurnCoordinator({
-    config: makeDummyConfig(),
-    runtimeDirectory: dir,
-    metrics: new Metrics(),
-    context: new ContextManager(async () => ''),
-    tts: {
-      ready: true,
-      voice: 'bench',
-      productionRtf: 1,
-      segmentText: false,
-      firstBufferSec: 0,
-      async *synthesize(_s: Sentence, _sig: AbortSignal): AsyncGenerator<AudioChunk> {
-        yield { samples: Float32Array.of(0.1, 0.2), sampleRate: audioFormat.sampleRate }
-        // Simulate fast device restart before second chunk arrives
-        deviceReady = true
-        yield { samples: Float32Array.of(0.3, 0.4), sampleRate: audioFormat.sampleRate }
-      },
-    },
-    device,
-    voices: ['bench'],
-    initialSettings: { ...baseSettings },
-    initialStageState: {},
-    shutdownSignal: new AbortController().signal,
-    observe: () => {},
-    auditDirectory: null,
-  })
-  coordinator.attach(
-    { publish: e => published.push(e), updateSettings() {}, updateStageState() {} },
-    new Window(new Metrics(), coordinator.schedule, coordinator.canTriggerFiller)
-  )
-
-  await coordinator.handleCommand({ type: 'PREVIEW', requestId: 'prev-s1', voice: 'bench' })
-  const done = published.find((e): e is Payload<ServerPayloads, 'speak_done'> => e.type === 'speak_done')
-  const ack = published.find((e): e is Payload<ServerPayloads, 'ack'> => e.type === 'ack' && e.requestId === 'prev-s1')
-  assert.equal(done?.ok, false)
-  assert.equal(done?.cancelled, false)
-  assert.equal(ack?.ok, false)
-})
-
-test('S1 DeviceSink rejects cross-epoch submit and end after worker restart while accepting next turn', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'vtuber-s1-dev-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  const scriptPath = join(dir, 'restart-device.mjs')
-  await writeFile(
-    scriptPath,
-    [
-      "import { readFileSync, writeFileSync } from 'node:fs'",
-      "import { createInterface } from 'node:readline'",
-      `const runFile = ${JSON.stringify(join(dir, 'run.txt'))}`,
-      'let run = 0; try { run = Number(readFileSync(runFile, "utf8")) || 0 } catch {}',
-      'writeFileSync(runFile, String(++run))',
-      'console.log(JSON.stringify({ type: "ready", fillers: false }))',
-      'console.log(JSON.stringify({ type: "capacity", samples: 1920 }))',
-      'for await (const line of createInterface({ input: process.stdin })) {',
-      '  const msg = JSON.parse(line)',
-      '  if (msg.type === "submit") {',
-      '    if (run === 1) process.exit(1)',
-      '    console.log(JSON.stringify({ type: "capacity", samples: msg.sampleCount }))',
-      '  } else if (msg.type === "end") {',
-      '    console.log(JSON.stringify({ type: "ended", id: msg.id, ts: Date.now() }))',
-      '  }',
-      '}',
-    ].join('\n'),
-    'utf8'
-  )
-
-  let readyCount = 0
-  const readyEvents = new EventEmitter()
-  const sink = new DeviceSink(
-    makeDummyConfig({ python: process.execPath }),
-    new Metrics(),
-    () => {},
-    () => {},
-    null,
-    {
-      stallMs: 500,
-      cutoffMs: 500,
-      workerArgs: [scriptPath],
-      onWorkerReady: (_pid, launch) => {
-        readyCount = launch
-        readyEvents.emit('ready', launch)
-      },
-    }
-  )
-  t.after(() => sink.close())
-  sink.start()
-  await once(readyEvents, 'ready', { signal: AbortSignal.timeout(3000) })
-
-  const signal = AbortSignal.timeout(4000)
-  const chunk: AudioChunk = { samples: Float32Array.of(0.1, 0.2), sampleRate: audioFormat.sampleRate }
-  assert.equal(await sink.submit(chunk, { id: 'turn-old', index: 0, text: 'a', emotion: 'neutral' }, signal), true)
-
-  // Wait for crashed worker #1 to respawn as worker #2
-  while (readyCount < 2 || !sink.ready) {
-    await new Promise(r => setTimeout(r, 20))
-  }
-  assert.equal(await sink.submit(chunk, { id: 'turn-old', index: 1, text: 'b', emotion: 'neutral' }, signal), false)
-  assert.equal(await sink.end('turn-old'), false)
-
-  // A fresh turn on worker #2 succeeds normally
-  assert.equal(await sink.submit(chunk, { id: 'turn-new', index: 0, text: 'c', emotion: 'neutral' }, signal), true)
-  assert.equal(await sink.end('turn-new'), true)
-})
-
-test('D1/D2 parseDesktopArgs isolates userData under --runtime-dir and rejects missing values', () => {
-  const parsed = parseDesktopArgs(['--config', 'configs/c.json', '--runtime-dir', 'runtime/cosy-candidate', '--demo'])
-  assert.equal(parsed.runtimeDir, 'runtime/cosy-candidate')
-  assert.equal(parsed.userDataDir, resolve('runtime/cosy-candidate', 'desktop-profile'))
-  assert.equal(parsed.demo, true)
-
-  assert.throws(() => parseDesktopArgs(['--runtime-dir', '--demo']), /requires a value/u)
-  assert.throws(() => parseDesktopArgs(['--config']), /requires a value/u)
-})
-
-test('R3 TurnCoordinator reports config_io fault and preserves state on saveStageState or saveSettings failure', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'vtuber-r3-io-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  const fileAsRuntime = join(dir, 'not-a-directory')
-  await writeFile(fileAsRuntime, 'occupied')
-
-  const metrics = new Metrics()
-  const published: Payload<ServerPayloads>[] = []
-  const coordinator = new TurnCoordinator({
-    config: makeDummyConfig(),
-    runtimeDirectory: fileAsRuntime,
-    metrics,
-    context: new ContextManager(async () => ''),
-    tts: { ready: true, voice: 'bench', productionRtf: 1, async *synthesize() {} } as any,
-    device: { ready: true, pid: 0, filler: () => false, submit: async () => true, end: async () => true, cutoff: async () => {} },
-    voices: ['bench'],
-    initialSettings: { ...baseSettings },
-    initialStageState: { viewport: { panX: 0, panY: 0, zoom: 1 } },
-    shutdownSignal: new AbortController().signal,
-    observe: () => {},
-    auditDirectory: null,
-  })
-  coordinator.attach(
-    { publish: e => published.push(e), updateSettings() {}, updateStageState() {} },
-    new Window(metrics, coordinator.schedule, coordinator.canTriggerFiller)
-  )
-
-  await coordinator.handleCommand({ type: 'STAGE_SYNC', requestId: 'stage-fail', viewport: { panX: 50, panY: 0, zoom: 2 } })
-  assert.equal(metrics.faults.has('config_io'), true)
-  assert.deepEqual(coordinator.currentStageState.viewport, { panX: 0, panY: 0, zoom: 1 })
-  assert.ok(published.some(e => e.type === 'ack' && e.requestId === 'stage-fail' && e.ok === false))
-
-  await coordinator.handleCommand({ type: 'SETTINGS_SET', requestId: 'set-fail', revision: 0, patch: { temperature: 1.5 } })
-  assert.equal(metrics.faults.has('config_io'), true)
-  assert.equal(coordinator.currentSettings.temperature, baseSettings.temperature)
-  assert.ok(published.some(e => e.type === 'ack' && e.requestId === 'set-fail' && e.ok === false))
-})
-
-test('R6 LLMStreamWorker strips only one optional SSE space on final unterminated chunk', async t => {
-  const server = createServer((req, res) => {
-    req.resume()
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-    res.write('data: {"choices":[{"delta":{"content":"A"},"finish_reason":null}]}\n\n')
-    res.end('data:  {"choices":[{"delta":{"content":"B"},"finish_reason":"stop"}]}')
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => { server.closeAllConnections(); server.close() })
-  const port = (server.address() as AddressInfo).port
-
-  const worker = new LLMStreamWorker('fixture-key', baseSettings, AbortSignal.timeout(2000), {
-    url: `http://127.0.0.1:${port}/v1/chat/completions`,
-    model: 'deepseek-flash',
-  })
-  const events = []
-  for await (const event of worker.stream([{ role: 'user', content: 'hi' }])) events.push(event)
-  assert.deepEqual(events, [
-    { type: 'text', delta: 'A' },
-    { type: 'text', delta: 'B' },
-    { type: 'done', finishReason: 'stop' },
-  ])
 })
