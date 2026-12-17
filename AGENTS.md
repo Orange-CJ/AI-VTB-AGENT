@@ -19,6 +19,7 @@
 | 弹幕来源 | `server/DanmakuInputManager.ts`、`server/BliveChatInput.ts`、`workers/bili.py`、`workers/blivechat.py` | `tests/blivechat.test.ts`、`tests/blivechat_bridge_test.py`、`tests/bili_cookie_test.py` |
 | 选题、付费顺序、撤回 | `server/DanmakuClient.ts`、`server/Window.ts`、`server/ReplyQueue.ts` | `tests/danmaku.test.ts`、`tests/turn-queue.test.ts`、`tests/turn-revocation.test.ts`、`tests/memory-and-revocation.test.ts` |
 | 生成、打断、记忆 | `server/TurnCoordinator.ts`、`server/ContextManager.ts` | `tests/turn.test.ts`、`tests/turn-preemption.test.ts`、`tests/turn-provider.test.ts`、`tests/context.test.ts` |
+| 模型请求、工具续轮、超时 | `server/LLMStreamWorker.ts`、`server/TurnWatchdog.ts` | `tests/turn-watchdog.test.ts`、`tests/turn-tools.test.ts`、`tests/turn-stream.test.ts` |
 | 合成、播放回执 | `server/TTSPipeline.ts`、`server/PlaybackSession.ts`、`server/DeviceSink.ts` | `tests/tts.test.ts`、`tests/device.test.ts`、`tests/turn.test.ts` |
 | 操作台、舞台与 OBS | `server/StandaloneWSServer.ts`、`web/src/stageController.ts`、`web/src/Live2DHost.ts` | `tests/ws.test.ts`、`tests/stage-sync.test.ts`、`tests/stage-transitions.test.ts` |
 | 本地插件 | `contracts/plugin.ts`、`server/PluginHost.ts`、`server/PluginRPC.ts` | `tests/plugin-host.test.ts`、`tests/plugin-hooks.test.ts` |

@@ -13,7 +13,7 @@ export type LlmEndpoint = {
   onProviderUsage?: (usage: object) => void
   budget?: { remaining: number; maxTokens: number }
 }
-type RequestTrace =
+export type RequestTrace =
   | { type: 'request'; attempt: number }
   | { type: 'socket'; reused: boolean }
   | { type: 'tls_ready' | 'request_flushed' | 'first_bytes' | 'response_progress' | 'tool_tail' | 'content_finished' }

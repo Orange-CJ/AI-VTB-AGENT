@@ -24,6 +24,7 @@ import type { ContextManager, PromptSources } from './ContextManager'
 import { LLMStreamWorker, type LlmEndpoint } from './LLMStreamWorker'
 import { ContentSafetyFilter } from './ContentSafety'
 import { SentenceStream } from './SentenceStream'
+import { TurnWatchdog } from './TurnWatchdog'
 import { TTSPipeline } from './TTSPipeline'
 import { PlaybackSession, type PlaybackDevice } from './PlaybackSession'
 import { priority, type Decision, type Window } from './Window'
@@ -91,20 +92,6 @@ interface TurnOutput {
   modelAbort: AbortController
   emitText: (text: string) => void
   onBlock: () => void
-}
-
-interface StreamProgress {
-  // Turn-wide telemetry only counts output exposed by the worker.
-  firstToken: number | null
-  firstText: number | null
-  firstRequestFlushedAt: number | null
-  // Each completion (including the tool continuation) has its own silence clocks.
-  requestStartedAt: number
-  requestFlushedAt: number | null
-  responsePhase: 'waiting' | 'reasoning' | 'streaming' | 'tool_tail'
-  lastContent: number
-  blockedMs: number
-  sentenceBackpressureBaseline: number | null
 }
 
 export interface CoordinatorDeps {
@@ -713,46 +700,6 @@ export class TurnCoordinator {
     }
   }
 
-  private startWatchdog(
-    turn: ActiveTurn,
-    progress: StreamProgress,
-    modelAbort: AbortController,
-    sentences: SentenceStream
-  ): ReturnType<typeof setInterval> {
-    let slowTriggered = false
-    // 建连、发送后的首 token、开始流式后的停顿各自计时。
-    return setInterval(() => {
-      if (modelAbort.signal.aborted) return
-      const now = performance.now()
-      const elapsed = now - turn.started
-      const { firstToken, requestStartedAt, requestFlushedAt, responsePhase, lastContent,
-        blockedMs, sentenceBackpressureBaseline } = progress
-      const blockedCurrentMs = sentenceBackpressureBaseline === null
-        ? 0
-        : sentences.backpressureMs(now) - sentenceBackpressureBaseline
-      if (!slowTriggered && !turn.decision.proactive && firstToken === null && elapsed >= timing.llmFillerMs) {
-        slowTriggered = true
-        this.deps.metrics.faults.add('llm_slow')
-        this.window.tryFiller(turn.decision.id)
-      }
-      let reason: string | null = null
-      if (elapsed - blockedMs - blockedCurrentMs >= timing.llmTurnDeadlineMs) reason = 'turn_deadline'
-      else if (responsePhase === 'tool_tail') return // bounded by the SSE tail and plugin RPC timers
-      else if (responsePhase === 'waiting' && requestFlushedAt === null && now - requestStartedAt >= timing.llmAbortMs)
-        reason = 'request_not_sent'
-      else if (responsePhase !== 'streaming' && requestFlushedAt !== null && now - requestFlushedAt >= timing.llmFirstTokenMs)
-        reason = responsePhase === 'waiting' ? 'first_token' : 'first_text'
-      else if (responsePhase !== 'waiting' && now - lastContent - blockedCurrentMs >= timing.llmAbortMs)
-        reason = 'stream_idle'
-      if (reason !== null) {
-        this.llmFailure = 'timeout'
-        this.deps.observe('llm', { type: 'watchdog_abort', id: turn.decision.id, reason, elapsedMs: Math.round(elapsed) })
-        this.deps.metrics.faults.add('llm_cut')
-        modelAbort.abort()
-      }
-    }, 100)
-  }
-
   private async showText(delta: string, flush: boolean, output: TurnOutput): Promise<void> {
     const { text, sentences, signal, modelAbort, emitText, onBlock } = output
     if (text.blocked) return
@@ -1006,11 +953,6 @@ export class TurnCoordinator {
       emitText: visible => this.emit({ type: 'control', ...control(), text_chunk: visible }),
       onBlock,
     }
-    const progress: StreamProgress = {
-      firstToken: null, firstText: null, firstRequestFlushedAt: null,
-      requestStartedAt: turn.started, requestFlushedAt: null, responsePhase: 'waiting',
-      lastContent: turn.started, blockedMs: 0, sentenceBackpressureBaseline: null,
-    }
     let thinkingEnded = false
     let ending: 'done' | 'truncated' | 'interrupted' = 'truncated'
     let paidOutcome: PaidOutcome = 'failed'
@@ -1034,13 +976,23 @@ export class TurnCoordinator {
       sentences.cancel()
     }
     pipeline.failure.addEventListener('abort', () => failAudio(pipeline.failure.reason), { once: true })
+    const watchdog = new TurnWatchdog({
+      started: turn.started,
+      modelAbort,
+      metrics: this.deps.metrics,
+      backpressureMs: now => sentences.backpressureMs(now),
+      onSlow: decision.proactive ? undefined : () => this.window.tryFiller(decision.id),
+      onTimeout: (reason, elapsedMs) => {
+        this.llmFailure = 'timeout'
+        this.deps.observe('llm', { type: 'watchdog_abort', id: decision.id, reason, elapsedMs })
+      },
+    })
     const audio = playback.pump(pipeline, sentences, () => this.pendingCutoff, at => {
-      if (progress.firstToken !== null) this.deps.metrics.sample('firstTokenToPcm', at - progress.firstToken)
+      if (watchdog.firstToken !== null) this.deps.metrics.sample('firstTokenToPcm', at - watchdog.firstToken)
     }).then(submitted => {
       if (!submitted) failAudio(new Error('device lost during audio submission'))
     }).catch(failAudio)
 
-    const watchdog = this.startWatchdog(turn, progress, modelAbort, sentences)
     let audioFinished: Promise<boolean> | undefined
     const finishAudio = async (complete: boolean) => {
       endThinking()
@@ -1085,30 +1037,17 @@ export class TurnCoordinator {
         this.llmEndpoint,
         event => {
           const now = performance.now()
-          if (event.type === 'request' || event.type === 'transport_error') {
-            // ECONNRESET retries share the send budget of the current completion.
-            if (event.type === 'request' && event.attempt === 1) progress.requestStartedAt = now
-            progress.requestFlushedAt = null
-            progress.responsePhase = 'waiting'
-          } else if (event.type === 'request_flushed') {
-            progress.requestFlushedAt = now
-            progress.firstRequestFlushedAt ??= now
-          } else if (event.type === 'response_progress') {
-            // Tool arguments and provisional prose are activity, not subtitle/TTFT events.
-            if (progress.responsePhase === 'tool_tail') return
-            progress.responsePhase = 'streaming'
-            progress.lastContent = now
-            return
-          } else if (event.type === 'tool_tail') {
+          watchdog.trace(event, now)
+          if (event.type === 'response_progress') return
+          if (event.type === 'tool_tail') {
             continuing = true
-            progress.responsePhase = 'tool_tail'
           } else if (event.type === 'response_headers' && (!tools.length || continuing)) {
             // Only tool selection can still issue a new request after receiving headers.
             turn.promptSources = undefined
           } else if (event.type === 'content_finished') {
             turn.tailAbort = modelAbort
             turn.promptSources = undefined
-            clearInterval(watchdog)
+            watchdog.stop()
           }
           this.deps.observe('llm', { ...event, id: decision.id, elapsedMs: Math.round(now - turn.started) })
         },
@@ -1125,34 +1064,19 @@ export class TurnCoordinator {
       })) {
         if (modelAbort.signal.aborted) break
         if (event.type === 'text' || event.type === 'reasoning') {
-          if (progress.firstToken === null) {
-            this.requestPhase = 'receiving'
-            progress.firstToken = performance.now()
-            this.deps.metrics.faults.delete('llm_slow')
-            this.deps.metrics.sample('decisionToFirstToken', progress.firstToken - turn.started)
-          }
-          progress.lastContent = performance.now()
-          if (event.type === 'text') progress.responsePhase = 'streaming'
-          else if (progress.responsePhase === 'waiting') progress.responsePhase = 'reasoning'
+          if (watchdog.firstToken === null) this.requestPhase = 'receiving'
+          // Visible text belongs to the final answer. No prompt can be resent.
+          if (event.type === 'text' && watchdog.firstText === null) turn.promptSources = undefined
+          watchdog.token(event.type)
           if (event.type === 'reasoning') {
             this.emit({ type: 'control', ...control(), reasoning_chunk: event.delta }, 'operator')
           } else {
-            if (progress.firstText === null) {
-              // Visible text belongs to the final answer. No prompt can be resent.
-              turn.promptSources = undefined
-              progress.firstText = performance.now()
-            }
             endThinking()
-            const baseline = sentences.backpressureMs(performance.now())
-            progress.sentenceBackpressureBaseline = baseline
+            watchdog.beginAppend()
             try {
               await this.showText(event.delta, false, output)
             } finally {
-              const now = performance.now()
-              const blocked = sentences.backpressureMs(now) - baseline
-              progress.sentenceBackpressureBaseline = null
-              progress.blockedMs += blocked
-              if (blocked > 0) progress.lastContent = now
+              watchdog.endAppend()
             }
           }
         } else if (event.type === 'done') {
@@ -1193,7 +1117,7 @@ export class TurnCoordinator {
       try {
         this.requestPhase = 'idle'
         turn.promptSources = undefined
-        clearInterval(watchdog)
+        watchdog.stop()
         const deviceEndedOk = await (audioFinished ?? finishAudio(ending === 'done'))
         if (text.clamped) ending = 'truncated'
         if (playback.stopped) await playback.cutoff()
@@ -1231,7 +1155,7 @@ export class TurnCoordinator {
         if (!decision.proactive && !turn.revoked && !requeuePaid && ((ok && said) || text.blocked)) {
           this.window.markReplied(decision.selected)
         }
-        const { firstToken, firstText } = progress
+        const { firstToken, firstText } = watchdog
         if (!decision.proactive) {
           if (ok && !turn.revoked) {
             this.lastReplyAt = Date.now()
@@ -1245,8 +1169,8 @@ export class TurnCoordinator {
             stages: {
               window: elapsed(decision.arrived, decision.decidedAt),
               queue: elapsed(decision.decidedAt, turn.started),
-              request: elapsed(turn.started, progress.firstRequestFlushedAt),
-              token: elapsed(progress.firstRequestFlushedAt, firstToken),
+              request: elapsed(turn.started, watchdog.firstRequestFlushedAt),
+              token: elapsed(watchdog.firstRequestFlushedAt, firstToken),
               reasoning: elapsed(firstToken, firstText),
               sentence: elapsed(firstText, pipeline.synthesisStartedAt),
               synthesis: elapsed(pipeline.synthesisStartedAt, pipeline.firstRawPcmAt),
