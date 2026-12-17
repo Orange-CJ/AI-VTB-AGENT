@@ -120,7 +120,7 @@ if ($LASTEXITCODE) { throw "音色提取失败" }
 - 若合成持续跟不上播放，可将 `cosyDiffusionSteps` 从 `10` 试降到 `8`，用相同音色和台词对比耗时与音质。音质下降或速度无改善就恢复默认值。
 
 1. 修改 `config.local.json`，核对 `python`、`ttsExecutable`、`device`，以及[上一步准备的模型和音色](#准备语音权重和参考音色)对应的 `ttsModel`、`ttsSha256` 与 `cosyPrompt`。
-2. 按需填写 `room`、`mentions`、`modelUrl`、`llmUrl` 和 `llmModel`。`llmDialect` 可选 `deepseek` 或 `openai`。两种方言都发送 `stream_options.include_usage=true`，第三方网关返回 HTTP 400 时请核对它是否支持该参数。Web 弹幕使用房间号与登录凭据。通过本机环境变量或项目根目录的 `.env` 提供凭据，已有环境变量优先。网页端不提供密钥输入框。
+2. 按需填写 `room`、`mentions`、`modelUrl`、`llmUrl` 和 `llmModel`。模型协议和凭据见下方的模型接口配置。Web 弹幕使用房间号与登录凭据。通过本机环境变量或项目根目录的 `.env` 提供凭据，已有环境变量优先。网页端不提供密钥输入框。
 
 ```env
 # 在本机填写需要的值。未接入相关服务时留空。
@@ -136,6 +136,57 @@ node tools/accept.mjs doctor --config config.local.json --stage
 # 或仅启动内核
 powershell -NoProfile -File tools/start.ps1
 ```
+
+**模型接口配置**
+
+切换供应商时，核对完整的 `llmUrl` 和密钥来源，再重启内核。以下示例只替换配置中对应的字段。密钥值放在环境变量或本机 `.env`，`llmKeyEnv` 只填变量名。
+
+```json
+{
+  "llmDialect": "openai",
+  "llmUrl": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+  "llmModel": "gemini-4-hydrogen",
+  "llmKeyEnv": "GEMINI_API_KEY"
+}
+```
+
+使用 Luna 的 Chat Completions 接口时改用 `https://api.openai.com/v1/chat/completions`、`gpt-6-luna` 和 `OPENAI_API_KEY`。原生协议示例见下方。
+
+| `llmDialect` | `llmProfile` | 请求行为 |
+| --- | --- | --- |
+| `deepseek`（默认） | 留空 | 关闭思考时传采样参数，开启时传 DeepSeek 思考档位 |
+| `openai` | `generic` | 通用网关，发送采样参数和 `stream_options.include_usage`，省略思考参数 |
+| `openai` | `minimal` | 省略采样、思考、工具和 `stream_options`，适合拒绝可选参数的网关 |
+| `openai` | `hydrogen` | `disabled` 映射到 `low`，`max` 映射到 `xhigh`，其他档原样传递 |
+| `openai` | `luna` | `disabled` 映射到 `none`，其他档原样传递，仅 `none` 时提供工具 |
+| `responses` | 省略 | [OpenAI Responses](https://developers.openai.com/api/docs/guides/function-calling)，流式文本，`store: false` |
+| `anthropic` | 省略 | [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/streaming)，使用 `x-api-key` 和版本 `2026-10-21` |
+
+使用 `openai` 时，完整模型名 `gemini-4-hydrogen` 和 `gpt-6-luna` 自动选择对应规则，其他名称默认走 `generic`。网关用了别名时可显式指定 `llmProfile`。摘要沿用模型接口，按控制台的 `disabled` 档映射。Hydrogen 和 Luna 均省略采样参数。Hydrogen 的 `disabled` 和 `low` 实际请求相同，比较延迟时请合并看待。
+
+切换到原生协议时，删除旧的 `llmProfile`，同时填写完整的 `llmUrl` 和 `llmModel`。以下两段任选其一，替换本机配置中的模型字段。两种协议都支持单轮插件查询和续答，暂只接入文本。
+
+```json
+{
+  "llmDialect": "responses",
+  "llmUrl": "https://api.openai.com/v1/responses",
+  "llmModel": "gpt-6.1-terra",
+  "llmKeyEnv": "OPENAI_API_KEY"
+}
+```
+
+```json
+{
+  "llmDialect": "anthropic",
+  "llmUrl": "https://api.anthropic.com/v1/messages",
+  "llmModel": "claude-sonnet-5-5",
+  "llmKeyEnv": "ANTHROPIC_API_KEY"
+}
+```
+
+- Responses 的 `disabled` 在 `gpt-6-luna` 和 `gpt-6.1-terra` 上发送 `none`，在 `gpt-6.2-sol` 和 `gpt-6.3-astra` 上发送 `low`。其他模型在该档使用服务端默认值。其余档位直接传给 `reasoning.effort`。
+- Anthropic 选用支持 `output_config.effort` 的模型。`disabled` 使用 `low` 并沿用模型自身的思考开关，仍可能产生思考。其余档位开启自适应思考，要求模型支持所选档位。默认请求上限为 4096 个输出 token，验收试跑有更小上限时沿用试跑预算。
+- `llmKeyEnv` 只接受 `DEEPSEEK_API_KEY`、`LLM_API_KEY`、`GEMINI_API_KEY`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`。省略时，DeepSeek 和 `generic` 沿用 `DEEPSEEK_API_KEY`。上述两个原生官方地址默认使用各自示例中的变量，其他配置使用 `LLM_API_KEY`。缺少指定密钥时不会尝试其他变量。切换网关时务必同步修改密钥来源，避免转发已有密钥。
 
 启动后终端会打印一次性操作员入口（`runtime/operator-token`）。打开后会清除地址栏片段，并将换到的会话保存在当前浏览器的内核 origin 下。同一浏览器重开操作台时可复用会话，内核重启后用新入口重新登录。内核仅监听 `127.0.0.1`。
 
@@ -163,7 +214,7 @@ TTS worker 按 `LIVE2D_CUDA_BIN` 环境变量、`cudaBin` 配置项、项目内 
 
 `runtime/memory.json` 保存对话摘要。观众资料默认关闭，设置 `viewerProfilesEnabled: true` 后才会在完整有效的回复结束时按 UID 更新观众自述特征、命中次数和最近回复时间。`viewerProfileTtlDays` 默认 30 天，过期资料从提示词、导入、控制台导出和后续落盘快照中过滤。关闭开关会停止使用和更新资料，未过期的旧资料仍保留至 TTL 到期。使用 `--runtime-dir` 时，记忆文件写入对应目录。
 
-未配置 `DEEPSEEK_API_KEY` 时，自动摘要暂停，手动压缩会提示缺少密钥，待处理对话保留到配置密钥并重启后继续处理。
+未配置当前模型所需的密钥时，自动摘要暂停，手动压缩会提示缺少密钥，待处理对话保留到配置密钥并重启后继续处理。
 
 历史摘要只在流返回 `done(stop)` 且正文非空时提交。失败时保留旧摘要和当前批次，记录 `summary.failed`，下次提交对话或重启时重试。记忆快照保存待摘要对话、在途批次和该批次的失败次数，关机取消不计次。同一批次累计失败 3 次后记录 `summary.dropped`，淘汰该批并计入 `droppedSummaryPairs`。已有下一整批时立即开始摘要。等待队列仍有容量上限，溢出丢弃的对话同样计入 `droppedSummaryPairs`。
 
@@ -310,7 +361,7 @@ node tools/accept.mjs latency --loopback --config artifacts/bench.json --eligibl
 node tools/accept.mjs soak --offline-tts --config artifacts/bench.json --input artifacts/recordings/room.jsonl --wall-hours 4 --min-turns 7000
 ```
 
-- 默认模型端为本地 SSE，语音经真实 Cosy 与声卡输出。明确给 `latency` 加 `--live` 或给 `soak` 加 `--live-llm` 才会调用配置的模型端点，需设置进程环境变量 `DEEPSEEK_API_KEY`。在线长稳会发送回放内容、生成摘要并产生大量模型调用。
+- 默认模型端为本地 SSE，语音经真实 Cosy 与声卡输出。明确给 `latency` 加 `--live` 或给 `soak` 加 `--live-llm` 才会调用配置的模型端点，需在进程环境中设置当前模型选用的密钥变量。在线长稳会发送回放内容、生成摘要并产生大量模型调用。
 - `latency --pilot --loopback` 必须指定 `--config`。用默认人设、空历史和五条合成事件分别跑 `disabled`、`low`，两档合计最多 10 次请求，含传输重试，每次最多请求 384 个输出 token。加 `--live` 会产生费用。小样测齐看 `observed.measured`，连续性看 `observed.continuous`，即使都为真也只记 `INCOMPLETE`。不与 `--cold`、`--eligible` 混用。
 - 用 `node tools/accept.mjs snapshot --out <新清单路径>` 生成摘要。给 `doctor`、`latency --loopback`、`soak` 或新启动的内核、桌面端加 `--manifest <清单路径>` 校验文件。硬件验收另核对实际加载的 Worker 和 DLL。缺省不核对清单，不能用新生成的清单代替历史验收。
 - `latency --loopback` 使用 Windows 的 `build/process-loopback.exe`，关闭填充音后按每轮底噪以上 12 dB 的首个 5 ms 窗计算正文首声。默认 5 轮独立冷启、200 轮暖机和 5 次实际打断。暖机的端到端和四段 P95 预算只看 `warmDisabled`（默认 150 轮）。`warmLow`（默认 50 轮）另列，`warm` 保留两档汇总。完整性和连续性仍检查所有轮次。用 `within800Ms / attempted` 计算达标率，`missed` 包含失败和无可用波形的轮次，另列超时和中止次数。各段分位数只使用有读数的样本。原始回环保存在报告的 `observed.sessions[].directory`。不带 `--loopback` 时仍为内存编排基准。
