@@ -157,12 +157,16 @@ const wikiId = 'meme-wiki'
 const builtinStem = 'plugins-builtin'
 const voiceId = 'voice-input'
 const voiceStem = 'plugins-voice'
+const projectRoot = fileURLToPath(new URL('..', import.meta.url))
+
+function pluginPython(python = 'python'): string {
+  return /[\\/]/.test(python) ? resolve(projectRoot, python) : python
+}
 
 async function loadBuiltinVoice(runtime: string, disabled: Set<string>, python: string): Promise<PluginDefinition> {
-  const root = await realpath(fileURLToPath(new URL('..', import.meta.url)))
-  const interpreter = /[\\/]/.test(python) ? resolve(python) : python
+  const root = await realpath(projectRoot)
   const [voice] = await parsePluginConfig(root, { plugins: [{
-    manifest: 'plugins/voice-input/plugin.json', interpreter,
+    manifest: 'plugins/voice-input/plugin.json', interpreter: pluginPython(python),
     grant: ['context.provide', 'chat.publish', 'admin.provide'],
     adminActions: ['status', 'begin', 'pulse', 'finish', 'cancel'],
   }] }, (_, error) => { throw error })
@@ -181,7 +185,7 @@ async function loadBuiltinVoice(runtime: string, disabled: Set<string>, python: 
 
 async function loadBuiltinWiki(runtime: string, disabled: Set<string>): Promise<PluginDefinition> {
   // Pin the entry and permission ceiling in the host. Never discover scripts or read a user launch list here.
-  const root = await realpath(fileURLToPath(new URL('..', import.meta.url)))
+  const root = await realpath(projectRoot)
   const [wiki] = await parsePluginConfig(root, { plugins: [{
     manifest: 'plugins/meme-wiki/plugin.json',
     grant: ['context.provide', 'tool.provide', 'admin.provide'],
@@ -213,7 +217,7 @@ const supervisorError = '无法启动 Windows 插件监督进程，请检查内�
 async function supervisorPython(options: PluginHostOptions): Promise<string | undefined> {
   try {
     // A venv redirector can retain copies of the pipes after shutdown.
-    const { stdout } = await promisify(execFile)(options.python ?? 'python',
+    const { stdout } = await promisify(execFile)(pluginPython(options.python),
       ['-I', '-S', '-c', 'import sys;sys.stdout.buffer.write(sys._base_executable.encode("utf-8"))'],
       { windowsHide: true, timeout: 3000, env: sanitizeChildEnv() })
     if (!isAbsolute(stdout)) throw new Error('invalid plugin supervisor interpreter')
