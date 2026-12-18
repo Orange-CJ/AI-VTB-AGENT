@@ -1,6 +1,6 @@
 # CueTori 安装与运行指南
 
-[项目首页](../README.md) · [开发与故障排查](DIAGNOSTICS.zh-CN.md) · [插件](PLUGIN-HOOKS.zh-CN.md)
+[项目首页](../README.md) · [第一次开口](QUICKSTART.zh-CN.md) · [开发与故障排查](DIAGNOSTICS.zh-CN.md) · [插件](PLUGIN-HOOKS.zh-CN.md)
 
 所有命令从项目根目录执行。`assets/` 存放本机模型和音频，`dependencies/` 存放外部源码和 CUDA，`runtime/` 存放运行状态。打开真实直播间前，先在独立端口和运行目录中做测试。
 
@@ -17,19 +17,17 @@
 
 ## 环境准备
 
-Windows 下使用 Node.js 22.12 及以上的 22.x 或 24.x，Python 推荐 3.11 或 3.12。下列命令先准备依赖和本机配置。版本与来源见[第三方说明](../THIRD_PARTY.md)。
+第一次安装请先按[快速入门](QUICKSTART.zh-CN.md)完成语音试听。下列步骤用于准备完整直播环境，也适用于已有项目。Windows 下使用 Node.js 22.12 及以上的 22.x 或 24.x，Python 推荐 3.11 或 3.12。版本与来源见[第三方说明](../THIRD_PARTY.md)。
 
 ```powershell
-npm ci  # 已按上面的步骤安装依赖时可跳过
+# 已完成快速入门可跳过下面两条命令
+npm ci
 python -m venv .venv
 if (-not (Test-Path -LiteralPath config.local.json)) {
     Copy-Item -LiteralPath config.example.json -Destination config.local.json
 }
 
-# 离线语音和录制回放
-.venv/Scripts/python -m pip install -r workers/requirements-audio.txt
-
-# 连接真实直播间时使用完整依赖，包含上述音频包。需要 Git。
+# 连接直播间时安装完整依赖，包含音频包。需要 Git。
 .venv/Scripts/python -m pip install -r workers/requirements.txt
 .venv/Scripts/python -m pip check
 ```
@@ -57,6 +55,8 @@ npm run build
 
 ### 构建原生语音程序
 
+首次构建请按[快速入门中的源码准备步骤](QUICKSTART.zh-CN.md#准备编译环境和源码)下载指定版本。下方列出升级和重新构建时需要核对的选项。
+
 从源码编译时需要 Git、MSVC x64 C++ 构建工具和 Windows SDK。将[固定版本](../THIRD_PARTY.md)的 cosyvoice.cpp、GGML、CUDA 12.8 分别放入 `dependencies/cosyvoice-cpp`、`dependencies/cosy-ggml`、`dependencies/cuda-12.8`。使用 Git 检出 cosyvoice.cpp 时还要初始化 PCRE2 子模块。请使用独立的干净目录。原生库构建会先校验再应用[停止同步](../workers/patches/cosyvoice-stop-sync.patch)、[重复采样修正](../workers/patches/cosyvoice-sampler.patch)和[流式静音过滤后补足语音](../workers/patches/cosyvoice-stream-fill.patch)三份补丁，已应用的会跳过。已有旧版防重复改动时，仅在匹配[升级补丁](../workers/patches/cosyvoice-sampler-upgrade.patch)后继续。
 
 省略 `-CudaArch` 时，`build-cosy-native.ps1` 和 `build-candidate.ps1` 用 `nvidia-smi` 自动探测本机计算能力。探测失败、检测到不同架构的多张卡，或为另一台机器编译时，请按[目标显卡](https://developer.nvidia.com/cuda/gpus)手动指定，例如在原生库构建命令末尾加 `-CudaArch 89`。
@@ -80,47 +80,12 @@ powershell -NoProfile -File tools/build-loopback.ps1
 
 ### 准备语音权重和参考音色
 
-合成语音需要两个文件。`ttsModel` 是主模型，`cosyPrompt` 是从一段授权录音和对应文字提取的音色文件。下面使用 [config.example.json](../config.example.json) 里的路径和哈希。先在项目根目录下创建 `assets/tts/cosy/`。
+首次安装见[下载权重和提取音色](QUICKSTART.zh-CN.md#准备语音权重和参考音色)。替换已有配置时，请分别核对以下文件。
 
-**下载并核对主模型**
+- `ttsModel` 和 `ttsSha256` 必须对应同一版权重。省略两项时使用示例中的公开 F16 权重和哈希。旧版 `Cosy3-F16-F32HiFT.gguf` 的哈希不同，请先核对来源。哈希支持 64 位十六进制的大小写和首尾空白。
+- `cosyPrompt` 指向兼容的 CosyVoice3 `prompt_speech` GGUF。示例路径为 `assets/tts/cosy/reference.gguf`。更换前先备份原音色，使用新录音时请确认已取得语音合成授权。
 
-从 [Lourdle 发布的 CosyVoice3 F16 文件页](https://huggingface.co/Lourdle/Fun-CosyVoice3-0.5B-2512-GGUF/blob/ab01740bbbfcc059fd748163787554f7c8977e64/CosyVoice3-2512_F16.gguf) 下载 `CosyVoice3-2512_F16.gguf`，保存到 `assets/tts/cosy/`，然后执行以下检查。
-
-```powershell
-$example = Get-Content -LiteralPath config.example.json -Raw -Encoding UTF8 | ConvertFrom-Json
-$hash = Get-FileHash -LiteralPath $example.ttsModel -Algorithm SHA256 -ErrorAction Stop
-if ($hash.Hash -ne $example.ttsSha256) { throw "主模型校验失败，请核对下载版本和文件完整性" }
-```
-
-省略 `ttsModel` 和 `ttsSha256` 时，内核使用示例中的公开 F16 权重和哈希。更换权重时请同时更新两项。哈希支持 64 位十六进制的大小写和首尾空白。旧版 `Cosy3-F16-F32HiFT.gguf` 的哈希不同，校验失败时请核对来源和版本，勿直接用本机算出的哈希覆盖示例值。
-
-**用自己的录音制作 `reference.gguf`**
-
-已有兼容的 CosyVoice3 `prompt_speech` GGUF 时，直接把 `cosyPrompt` 指向它，跳过下面的提取步骤。WAV 改扩展名无法得到这个文件。
-
-1. 从[同一版本的前端模型目录](https://huggingface.co/Lourdle/Fun-CosyVoice3-0.5B-2512-GGUF/tree/ab01740bbbfcc059fd748163787554f7c8977e64/frontend-onnx)下载 `speech_tokenizer_v3.onnx` 和 `campplus.onnx`，新建 `assets/tts/cosy/frontend-onnx/` 存放它们。仅提取音色时需要这两个文件。
-2. 将自己录制或已获得语音合成授权的清晰单人录音保存为 `assets/tts/cosy/reference.wav`。将下方 `--prompt-text` 改成录音中说的原话，不加角色指令。录音、转写和生成的音色文件都留在本机。
-3. 直播用的 Worker 构建关闭了 ONNX 前端和 WAV 读取。沿用上一节的源码、PCRE2 和构建环境，单独编译一次带前端的 [cosyvoice-cli](https://github.com/Lourdle/cosyvoice.cpp/blob/81a67997e6234adde2c302e29954d0972a26f83a/docs/TOOLS_zh.md)。下面使用 Visual Studio x64 生成器，缺少 ONNX Runtime 时上游 CMake 会联网下载。
-
-```powershell
-$cmake = './.venv/Lib/site-packages/cmake/data/bin/cmake.exe'
-& $cmake -S dependencies/cosyvoice-cpp -B build/cosy-prompt -A x64 `
-    -DGGML_SOURCE_DIR="$PWD/dependencies/cosy-ggml" -DCOSYVOICE_NO_ICU=ON `
-    -DCOSYVOICE_CLI_NO_PLAYBACK=ON -DCOSYVOICE_SERVER_NO_WEBUI=ON
-if ($LASTEXITCODE) { throw "音色工具配置失败" }
-& $cmake --build build/cosy-prompt --config Release --target cosyvoice-cli --parallel 4
-if ($LASTEXITCODE) { throw "音色工具编译失败" }
-
-$dir = 'assets/tts/cosy'
-if (Test-Path -LiteralPath "$dir/reference.gguf") { throw "已有音色文件，请先备份或更换输出路径" }
-& .\build\cosy-prompt\bin\Release\cosyvoice-cli.exe --frontend-only `
-    --speech-tokenizer "$dir/frontend-onnx/speech_tokenizer_v3.onnx" `
-    --campplus "$dir/frontend-onnx/campplus.onnx" --prompt-audio "$dir/reference.wav" `
-    --prompt-text "今天的天气很好，我们一起出去走走吧。" --prompt-speech-output "$dir/reference.gguf"
-if ($LASTEXITCODE) { throw "音色提取失败" }
-```
-
-按上例生成的音色对应 `cosyPrompt` 的示例值 `assets/tts/cosy/reference.gguf`。配置好音频设备后，只检查语音可用 `node tools/accept.mjs doctor --config config.local.json`，无需角色资源。预检会核对主模型哈希和 GGUF 文件头，实际加载和发声还需[试听](../README.md#让角色说出第一句话)。
+更换后先做[预检与试听](QUICKSTART.zh-CN.md#预检与试听)，无需导入角色。确认语音正常后，再按下方步骤检查舞台。
 
 ## 配置与启动
 
