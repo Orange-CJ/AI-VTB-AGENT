@@ -30,7 +30,7 @@ if (-not $PSBoundParameters.ContainsKey('CudaArch')) {
     try {
         $caps = @(& nvidia-smi.exe --query-gpu=compute_cap '--format=csv,noheader,nounits')
         if ($LASTEXITCODE -ne 0) { throw "nvidia-smi exited with code $LASTEXITCODE" }
-        $caps = @($caps | ForEach-Object { $_.Trim() } | Sort-Object -Unique)
+        $caps = @($caps | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Sort-Object -Unique)
         if ($caps.Count -ne 1 -or $caps[0] -notmatch '^[1-9][0-9]*\.[0-9]$') {
             throw "Expected one distinct GPU compute capability, got [$($caps -join ', ')]"
         }
