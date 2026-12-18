@@ -28,6 +28,7 @@ export interface SentenceEngine {
   productionRtf: number
   firstGroupSec?: number
   firstGroupIntervalMs?: number
+  readonly coldStart?: boolean
   firstGroupTiming?: { generationMs: number; projectedIntervalMs?: number }
   segmentText?: boolean
   firstBufferSec?: number

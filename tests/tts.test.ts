@@ -163,6 +163,39 @@ function gate() {
   return { promise, open }
 }
 
+test('short adaptive opener reserves time only for a missing continuation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(performance, 'now', () => 1000)
+  const continuation = gate(), pulled = gate()
+  const pipeline = new TTSPipeline({
+    segmentText: true, productionRtf: 0.8, firstBufferSec: 5, firstGroupSec: 0.72, firstGroupIntervalMs: 400,
+    async *synthesize() {
+      yield { samples: new Float32Array(34536), sampleRate: 48000 }
+      pulled.open()
+    },
+  }, new AbortController().signal, () => {}, segmentedPlayback)
+  async function* input(): AsyncGenerator<Sentence> {
+    yield { id: 'slow', index: 0, emotion: 'neutral', text: '我只看到这一帧，' }
+    await continuation.promise
+    yield { id: 'slow', index: 1, emotion: 'neutral', text: '刚才变了啥还真说不准。' }
+  }
+  const heard: number[] = []
+  const drain = (async () => {
+    for await (const chunk of pipeline.run(input())) heard.push(chunk.sentence.index)
+  })()
+  await pulled.promise
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(259)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(heard, [])
+  t.mock.timers.tick(1)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(heard, [0])
+  continuation.open()
+  await drain
+  assert.deepEqual(heard, [0, 1])
+})
+
 test('adaptive start keeps pulling the first Cosy group while protecting its last device callback', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   t.mock.method(performance, 'now', () => 1000)

@@ -8,9 +8,44 @@ import {
   normalizeAudioChunks,
 } from '../server/LoudnessNormalizer'
 import { TTSPipeline } from '../server/TTSPipeline'
+import { CosyArtifactFilter } from '../server/CosyArtifactFilter'
 import type { SentenceEngine, Submit } from '../server/types'
 
 const sampleRate = audioFormat.sampleRate
+
+test('Cosy backs off sustained boosted hiss without dulling unboosted consonants', () => {
+  const raw = Float32Array.from({ length: 4800 }, (_, i) => i % 2 ? -0.04 : 0.04)
+  const boosted = raw.map(x => x * 2)
+  assert.equal(new CosyArtifactFilter().process(raw, raw), raw)
+  const result = new CosyArtifactFilter().process(boosted, raw)
+  assert.deepEqual(result.subarray(0, 1440), boosted.subarray(0, 1440))
+  for (const i of [4798, 4799]) {
+    assert.equal(Math.sign(result[i]), Math.sign(raw[i]))
+    near(Math.abs(result[i]), 0.044)
+  }
+})
+
+test('Cosy attenuates an irregular voiced tail but leaves steady pitch intact across packets', () => {
+  const tone = Float32Array.from({ length: 14400 }, (_, i) => 0.21 * Math.sin(i * Math.PI * 440 / sampleRate))
+  assert.equal(new CosyArtifactFilter().process(tone, tone), tone)
+  let seed = 1, start = 0, end = 0
+  for (let i = 5280; i < tone.length; i++) {
+    if (i % 12 === 0) {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+      start = end
+      end = seed / 2147483648 - 1
+    }
+    tone[i] = 0.24 * (start + (end - start) * (i % 12) / 12)
+  }
+  const result = new CosyArtifactFilter().process(tone, tone)
+  assert.deepEqual(result.subarray(0, 5280), tone.subarray(0, 5280))
+  assert.ok(result.some((v, i) => Math.abs(v) < Math.abs(tone[i]) * 0.75))
+  const streaming = new CosyArtifactFilter()
+  for (let i = 0; i < tone.length; i += 701) {
+    const packet = tone.subarray(i, i + 701)
+    assert.deepEqual(streaming.process(packet, packet), result.subarray(i, i + 701))
+  }
+})
 const earlyWindow = { initialWindowSec: 0.5 }
 const decibels = (gain: number) => 20 * Math.log10(gain)
 const fromDb = (db: number) => 10 ** (db / 20)
@@ -509,6 +544,49 @@ test('accent detection and ducking include the fading positive boundary trim', a
     near(decibels(output[25].samples[sampleRate / 50 - 1]), -24.575)
     near(decibels(output[25].samples.at(-1)!), -24.875)
   }
+})
+
+test('buffered follow-up levels a quiet clause across a pause without boosting silence or the next clause', async () => {
+  const weak = [...blocks(15, fromDb(-44)), ...blocks(15, fromDb(-35))]
+  const rest = [...blocks(8, 0), ...blocks(25, fromDb(-24))]
+  const options = { tameAccents: true, previousTailRms: fromDb(-28.5), maxWindowSec: 2, maxWindowChunks: 100 }
+  const run = (input: AudioChunk[]) => collect(normalizeAudioChunks(stream(input), options))
+  const output = await run([...weak, ...rest])
+  assert.equal(output.length, weak.length + rest.length)
+  assert.ok(decibels(output[0].samples[0]) > -36)
+  assert.ok(output.slice(weak.length, weak.length + 8).every(c => c.samples.every(v => v === 0)))
+  const baseline = await collect(normalizeAudioChunks(stream([...weak, ...rest]), { ...options, previousTailRms: 0 }))
+  assert.deepEqual(output.slice(weak.length + 8), baseline.slice(weak.length + 8))
+  const noise = blocks(30, fromDb(-48))
+  const untreated = await run([...noise, ...rest])
+  assert.ok(decibels(untreated[0].samples[0]) < -48)
+})
+
+test('adaptive speech lifts a weak restart after a pause without flattening the next accent', async () => {
+  const regular = blocks(20, fromDb(-28.5))
+  const pause = blocks(8, 0)
+  const weak = blocks(15, fromDb(-35))
+  const accent = blocks(5, fromDb(-22))
+  const input = [...regular, ...pause, ...weak, ...accent]
+  const baseline = await collect(normalizeAudioChunks(stream(input), {
+    ...earlyWindow, maxWindowSec: 3.5, minGainDb: -18, tameAccents: true,
+  }))
+  const output = await runSegments([input], ['neutral'])
+  assert.equal(output.length, input.length)
+  assert.deepEqual(output.slice(0, 28).map(c => c.samples), input.slice(0, 28).map(c => c.samples))
+  const lift = decibels(output[36].samples[0] / baseline[36].samples[0])
+  assert.ok(lift > 3 && lift <= 4.5)
+  assert.deepEqual(output[43].samples.slice(sampleRate * 0.003), baseline[43].samples.slice(sampleRate * 0.003))
+  assert.deepEqual(output.slice(44).map(c => c.samples), baseline.slice(44).map(c => c.samples))
+  const unchanged = await runSegments([input], ['neutral'], false)
+  assert.deepEqual(unchanged.map(c => c.samples), input.map(c => c.samples))
+})
+
+test('a boosted weak opening reacts to the first 20 ms of a loud syllable', async () => {
+  const input = [...blocks(25, fromDb(-35)), block(fromDb(-25))]
+  const output = await collect(normalizeAudioChunks(stream(input), { ...earlyWindow, tameAccents: true }))
+  near(decibels(Math.abs(output[24].samples.at(-1)!)), -28.5)
+  near(decibels(Math.abs(output[25].samples.at(-1)!)), -24.5)
 })
 
 test('adaptive accent control catches late strong syllables without delaying or boosting quiet speech', async () => {

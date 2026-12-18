@@ -9,6 +9,7 @@ import {
   measureTailSpeechRms,
   normalizeAudioChunks,
   normalizeAudioChunksCausal,
+  PauseSmoother,
   type LoudnessOptions,
 } from './LoudnessNormalizer'
 import { DEFAULT_FIRST_CLAUSE_WEAK_MIN_CHARS, SentenceStream } from './SentenceStream'
@@ -22,6 +23,8 @@ const DEVICE_CALLBACK_MS = 20
 const FIRST_GROUP_JITTER_MS = 2 * DEVICE_CALLBACK_MS
 const FIRST_GROUP_LEAD_MS = DEVICE_CALLBACK_MS + FIRST_GROUP_JITTER_MS
 const START_HOLD_BUDGET_MS = 100
+// Only spend this reserve when a short Cosy opener is still waiting for text.
+const CONTINUATION_HOLD_MS = 260
 
 // Cosy can stop at the first full stop and still report a successful job.
 // Keep interjections together. A continuation filling half the 48-character
@@ -285,6 +288,9 @@ export class TTSPipeline {
       | { type: 'end'; sentence: Sentence; samples: number; genMs: number }
       | { type: 'pcm'; sentence: Sentence; chunk: AudioChunk }
     const queue = new Channel<Item>(160)
+    // A fresh Cosy worker has no measured callback interval. Keep an extra
+    // group in reserve for the first short clause, including after a restart.
+    const cold = this.engine.coldStart === true
     const local = new AbortController()
     const intakeCapacity = 4
     const pending: Sentence[] = []
@@ -305,6 +311,7 @@ export class TTSPipeline {
       openTargetSec = this.resolveInitialOpenSec(1.5),
       timer: ReturnType<typeof setTimeout> | null = null
     let previousTailRms = 0
+    let pauseSmoother: PauseSmoother | undefined
     let previousEmotion: EmotionTag | undefined
     const open = (reason: string) => {
       if (opened) return
@@ -372,8 +379,9 @@ export class TTSPipeline {
     })()
     const synthesizePart = async (part: Sentence) => {
       const sentence = { ...part, index: index++ }
-      const estimatedSec = sentence.index === 0 ? Math.max(1.2, Array.from(part.text).length * 0.22) : 0
-      if (sentence.index === 0) openTargetSec = this.resolveInitialOpenSec(estimatedSec)
+      const openingChars = sentence.index === 0 ? Array.from(part.text).length : 0
+      const estimatedSec = sentence.index === 0 ? Math.max(1.2, openingChars * 0.22) : 0
+      if (sentence.index === 0) openTargetSec = Math.max(cold ? 1.2 : 0, this.resolveInitialOpenSec(estimatedSec))
       const started = performance.now()
       let samples = 0
       let tailSamples = 0
@@ -382,6 +390,7 @@ export class TTSPipeline {
       await pushItem({ type: 'start', sentence })
       if (local.signal.aborted) return
       const windowSec = Math.min(3.5, Math.max(1.2, this.firstBufferSec || 1.5))
+      if (!pauseSmoother || previousEmotion !== sentence.emotion) pauseSmoother = new PauseSmoother()
       let initialReleaseSec = this.firstLoudnessReleaseSec()
       if (!opened && sentence.index > 0) {
         initialReleaseSec = Math.max(0.24, Math.min(initialReleaseSec, openTargetSec - generated / audioFormat.sampleRate))
@@ -393,6 +402,7 @@ export class TTSPipeline {
           releaseByMs: opened ? playoutEndMs - FOLLOW_UP_LEAD_MS : undefined,
           preRollDeadlineMs: opened ? undefined : inputWaitUntil,
           previousTailRms: previousEmotion === sentence.emotion ? previousTailRms : 0,
+          pauseSmoother,
         }
       )) {
         if (local.signal.aborted) return
@@ -409,7 +419,11 @@ export class TTSPipeline {
         if (!opened) {
           // Keep returning credits during a timed hold. Only fall back to the
           // configured sample buffer if even one extra group cannot cover the deficit.
-          const waitMs = sentence.index === 0 ? this.firstGroupWaitMs(generated, estimatedSec) : 0
+          let waitMs = sentence.index === 0 ? this.firstGroupWaitMs(generated, estimatedSec) : 0
+          if (sentence.index === 0 && !intakeDone && !pending.length && openingChars <= 12 &&
+              this.firstRawPcmAt !== null && generated < (this.engine.firstGroupSec ?? 0) * audioFormat.sampleRate) {
+            waitMs = Math.max(waitMs, Math.ceil(this.firstRawPcmAt + CONTINUATION_HOLD_MS - performance.now()))
+          }
           const limitMs = START_HOLD_BUDGET_MS + (this.engine.firstGroupSec ?? 0) * 1000
           if (waitMs > limitMs) {
             const targetSec = Math.min(this.firstBufferSec, waitMs / 1000) + this.playback.ttsBufferMarginMs / 1000
@@ -424,7 +438,7 @@ export class TTSPipeline {
       previousEmotion = sentence.emotion
       await pushItem({ type: 'end', sentence, samples, genMs: performance.now() - started })
       if (!opened && timer === null && samples > 0) {
-        const waitMs = 500
+        const waitMs = cold ? 850 : 500
         inputWaitUntil = performance.now() + waitMs
         timer = setTimeout(() => open('input-wait'), waitMs)
       }

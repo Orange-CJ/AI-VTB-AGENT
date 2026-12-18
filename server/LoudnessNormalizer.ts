@@ -1,4 +1,5 @@
 import type { AudioChunk, EmotionTag } from '../contracts/index'
+import { ARTIFACT_RATE, CosyArtifactFilter } from './CosyArtifactFilter'
 
 export const DEFAULT_TARGET_RMS_DBFS = -28.5
 export const DEFAULT_EMOTION_GAIN_DB: Readonly<Record<EmotionTag, number>> = {
@@ -33,6 +34,8 @@ export interface LoudnessOptions {
   previousTailRms?: number
   /** Short attack for unexpectedly loud syllables after early release. */
   tameAccents?: boolean
+  /** Shared only across consecutive segments of the same emotion. */
+  pauseSmoother?: PauseSmoother
 }
 
 const ABS_GATE_ENERGY = 10 ** (-40 / 10)
@@ -300,6 +303,92 @@ export async function* normalizeAudioChunksCausal(
   }
 }
 
+// A follow-up may contain a quiet clause, a pause, then a much louder clause.
+// The normal -40 dB gate can skip most of the onset. Only use a lower floor
+// after confirming speech on both sides, using the already buffered 20 ms blocks.
+function quietOpening(energies: readonly number[], gain: number, target: number) {
+  let pause = 0
+  for (let i = 0; i < energies.length; i++) {
+    if (energies[i] < 10 ** (-55 / 10)) { pause++; continue }
+    const end = i - pause
+    pause = 0
+    if (i - end < 5 || end < 12) continue
+    const head = energies.slice(0, end)
+    const tail = gatedRmsFromEnergies(energies.slice(i, i + 25))
+    if (tail.activeCount < 5 || gatedRmsFromEnergies(head).activeCount < 5) continue
+    const voiced = head.filter(e => e > 1e-5)
+    if (voiced.length < 10) continue
+    const rms = Math.sqrt(voiced.reduce((a, b) => a + b, 0) / voiced.length)
+    const reference = Math.min(target, tail.gatedRms * gain)
+    const deficit = 20 * Math.log10(reference / (rms * gain))
+    if (deficit >= 8) return { end, resume: i, boostDb: Math.min(12, deficit) }
+  }
+}
+
+// Compare voiced 20 ms blocks on either side of a pause. No lookahead or
+// extra queue: a returning accent releases the boost inside its own block.
+export class PauseSmoother {
+  private readonly voiced: number[] = []
+  private quiet = 0
+  private reference = 0
+  private gain = 1
+
+  process(pcm: Float32Array, raw: AudioChunk, target: number, maxGain: number, knee: number, span: number) {
+    const block = Math.max(1, Math.round(raw.sampleRate * 0.02))
+    const upper = target * 10 ** (3 / 20)
+    let out = pcm
+    for (let start = 0; start < pcm.length; start += block) {
+      const end = Math.min(start + block, pcm.length)
+      let energy = 0, peak = 0
+      for (let i = start; i < end; i++) {
+        energy += pcm[i] * pcm[i]
+        peak = Math.max(peak, Math.abs(pcm[i]))
+      }
+      energy /= end - start
+      const n = this.voiced.length
+      if (end - start >= block / 2) {
+        if (energy < 1e-5) {
+          // Require 120 ms of silence and 200 ms of prior speech. Forget long idle gaps.
+          if (++this.quiet === 6) {
+            this.reference = n >= 10 ? Math.min(upper, gatedRmsFromEnergies(this.voiced).gatedRms) : 0
+            this.voiced.length = 0
+          }
+          if (this.quiet >= 50) this.reference = 0
+        } else {
+          this.quiet = 0
+          if (energy > ABS_GATE_ENERGY) {
+            if (n === 15) {
+              this.voiced.shift()
+              this.reference = 0
+            }
+            this.voiced.push(energy)
+          }
+        }
+      }
+      // Correct only the first 300 ms of voiced audio. Keep at least 2 dB of contrast.
+      let next = 1
+      if (this.reference && this.voiced.length >= 2 && energy > ABS_GATE_ENERGY) {
+        const rms = gatedRmsFromEnergies(this.voiced).gatedRms
+        const deficit = 20 * Math.log10(this.reference / rms)
+        if (deficit > 3) next = Math.max(1, Math.min(10 ** (Math.min(MAX_BOUNDARY_TRIM_DB, deficit - 2) / 20),
+          upper / Math.sqrt(energy), knee / peak))
+      }
+      if (next === 1 && this.gain === 1) continue
+      if (out === pcm) out = pcm.slice()
+      const ramp = Math.max(1, Math.min(end - start, Math.round(block * (next < this.gain ? 0.15 : 0.5))))
+      for (let i = start; i < end; i++) {
+        const gain = this.gain + (next - this.gain) * Math.min(1, (i - start + 1) / ramp)
+        // A falling ramp can still exceed the next block's peak budget.
+        const boosted = softLimitSample(pcm[i], gain, knee, span)
+        const limit = Math.abs(raw.samples[i]) * maxGain
+        out[i] = Math.sign(pcm[i]) * Math.max(Math.abs(pcm[i]), Math.min(limit, Math.abs(boosted)))
+      }
+      this.gain = next
+    }
+    return out
+  }
+}
+
 /**
  * Normalize an AsyncIterable of AudioChunks per sentence by buffering an initial analysis window,
  * then yielding chunks 1-for-1 with a locked or smoothly adapting gain and optional boundary trim.
@@ -348,6 +437,14 @@ export async function* normalizeAudioChunks(
   const trimmedGain = (gain: number, trim: number) =>
     trim === 1 ? gain : Math.max(Math.min(minGain, gain), Math.min(maxGain, gain * trim))
 
+  // Pause history can span same-emotion segments. The artifact detector cannot.
+  const artifacts = options.pauseSmoother ? new CosyArtifactFilter() : undefined
+  const smooth = (chunk: AudioChunk, samples: Float32Array) => {
+    // A deadline can release a prefix too short to justify any gain increase.
+    const limit = emittedSamples - samples.length < partialUntil ? 1 : maxGain
+    const smoothed = options.pauseSmoother?.process(samples, chunk, targetRms, limit, knee, span) ?? samples
+    return { ...chunk, samples: artifacts && chunk.sampleRate === ARTIFACT_RATE ? artifacts.process(smoothed, samples) : smoothed }
+  }
   const renderChunk = (chunk: AudioChunk, startGain: number, endGain: number, rampSamples = chunk.samples.length): AudioChunk => {
     const startSample = emittedSamples
     emittedSamples += chunk.samples.length
@@ -355,7 +452,7 @@ export async function* normalizeAudioChunks(
     const endTrim = trimDb === 0 ? 1 : trimAt(emittedSamples)
     if (startGain === endGain && startTrim === endTrim) {
       const gain = trimmedGain(endGain, endTrim)
-      return { ...chunk, samples: applyGainAndSoftClip(chunk.samples, gain, ceilingDbfs, kneeWidthDb) }
+      return smooth(chunk, applyGainAndSoftClip(chunk.samples, gain, ceilingDbfs, kneeWidthDb))
     }
     const out = new Float32Array(chunk.samples.length)
     const invLen = 1 / rampSamples
@@ -364,7 +461,7 @@ export async function* normalizeAudioChunks(
       const trim = startTrim === endTrim ? startTrim : trimAt(startSample + i + 1)
       out[i] = softLimitSample(chunk.samples[i], trimmedGain(gain, trim), knee, span)
     }
-    return { ...chunk, samples: out }
+    return smooth(chunk, out)
   }
 
   function* emitWindow(gain: number, peak: number, energies: readonly number[], holdSamples: number): Generator<AudioChunk> {
@@ -378,12 +475,28 @@ export async function* normalizeAudioChunks(
       if (head.length >= 5) {
         const headRms = Math.sqrt(head.reduce((sum, energy) => sum + energy, 0) / head.length)
         const differenceDb = 20 * Math.log10(previousTail / headRms)
-        // Keep up to 2 dB of natural level change, with trim limited by window headroom.
-        trimDb = Math.sign(differenceDb) * Math.min(MAX_BOUNDARY_TRIM_DB, Math.max(0, Math.abs(differenceDb) - 2))
+        // An early deadline limits positive gain below. Match a quiet follow-up
+        // more closely only when we still have the minimum analysis window.
+        const earlyBoost = options.tameAccents && releaseByMs !== undefined && lockedGain === null &&
+          !partialUntil && differenceDb > 0 && gain > 1
+        const toleranceDb = earlyBoost ? 1 : 2
+        trimDb = Math.sign(differenceDb) * Math.min(MAX_BOUNDARY_TRIM_DB, Math.max(0, Math.abs(differenceDb) - toleranceDb))
         if (trimDb > 0 && partialUntil > 0) trimDb = 0
         if (trimDb > 0) trimDb = Math.min(trimDb, Math.max(0, 20 * Math.log10(knee / (peak * gain))))
         trimHoldSamples = holdSamples
         trimFadeSamples = Math.max(1, Math.round(windowSampleRate * 1.2))
+      }
+      if (options.tameAccents && partialUntil === 0) {
+        const opening = quietOpening(energies, gain, targetRms)
+        if (opening) {
+          // Prefer the isolated onset here. The gated cross-sentence estimate can
+          // skip it and measure the loud clause after the pause instead. Never
+          // stack both boosts or carry the opening boost into the next accent.
+          const block = Math.max(1, Math.round(windowSampleRate * 0.02))
+          trimDb = opening.boostDb
+          trimHoldSamples = opening.end * block
+          trimFadeSamples = (opening.resume - opening.end) * block
+        }
       }
     }
     for (const item of pending) yield renderChunk(item, gain, gain)
@@ -544,14 +657,17 @@ export async function* normalizeAudioChunks(
         firstSpeech ? 0 : startGain * 10 ** (-maxDownStep / 20),
         Math.min(startGain * 10 ** (maxUpStep / 20), rawTarget)
       )
-      // Five 20 ms blocks. Keep the normal slew for quiet or moderate voices.
+      // A weak onset can leave positive gain on the very first loud block.
+      // Check that block too while amplifying, before the 100 ms average catches up.
       const recent = options.tameAccents && frozenTarget === null
         ? gatedRmsFromEnergies(candidateBlocks.slice(-5)).gatedRms
         : 0
       // Include the largest remaining boundary boost, without undoing negative trim.
       const boost = trimDb > 0 ? trimAt(emittedSamples) : 1
-      const endGain = recent > 0 && recent * trimmedGain(normalGain, boost) > accentTrigger
-        ? Math.min(normalGain, Math.max(minGain, accentLimit / recent / boost))
+      const accentRms = recent > 0 && normalGain > 1
+        ? Math.max(recent, Math.sqrt(candidateBlocks.at(-1)!)) : recent
+      const endGain = accentRms > 0 && accentRms * trimmedGain(normalGain, boost) > accentTrigger
+        ? Math.min(normalGain, Math.max(minGain, accentLimit / accentRms / boost))
         : normalGain
       const accentDucked = endGain < normalGain
       const ramp = accentDucked

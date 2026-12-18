@@ -230,6 +230,8 @@ export class CosyEngine implements SentenceEngine {
   productionRtf = 1
   firstGroupSec = 0
   private lastOpening?: { firstMs: number; intervalMs: number }
+  private cold = true
+  get coldStart(): boolean { return this.cold }
   get firstGroupIntervalMs(): number | undefined {
     return this.lastOpening?.intervalMs
   }
@@ -383,6 +385,7 @@ export class CosyEngine implements SentenceEngine {
       }
       this.observe({ ...ready, ...build })
       this.lastOpening = undefined
+      this.cold = true
       this._workerInfo =
         typeof e.backend === 'string' &&
         Number.isInteger(e.diffusionSteps) &&
@@ -444,6 +447,7 @@ export class CosyEngine implements SentenceEngine {
         this.pcmScratch[i] = value
       }
       job.acceptPcm(count)
+      this.cold = false
       const out = this.upsampler.process(this.pcmScratch.subarray(0, count))
       if (out.length) await job.channel.push({ samples: out, sampleRate: audioFormat.sampleRate })
       else await this.returnCredit(worker, job)
