@@ -75,6 +75,7 @@ interface ReplyProvider {
 }
 
 export interface CoordinatorDeps extends OperatorDeps {
+  getAstraStatus?: () => OperatorStatus['astra']
   replyProvider?: ReplyProvider
   config: Config
   metrics: Metrics
@@ -213,6 +214,7 @@ export class TurnCoordinator {
     const current = this.active && !this.active.revoked && !this.active.abort.signal.aborted ? this.active.decision : null
     return {
       llm: this.llmState,
+      ...(this.deps.getAstraStatus && { astra: this.deps.getAstraStatus() }),
       cooldownMs: Math.max(0, Math.ceil(this.mutedUntil - performance.now())),
       lastReplyAt: this.lastReplyAt,
       failures: this.replyFailures,
@@ -220,7 +222,7 @@ export class TurnCoordinator {
     }
   }
 
-  private publishOperatorStatus(): void {
+  publishOperatorStatus(): void {
     this.hub?.publish({ type: 'operator_status', ...this.operatorStatus }, 'operator')
   }
 
@@ -1073,8 +1075,11 @@ export class TurnCoordinator {
     }
   }
 
-  handleCommand = (frame: ClientFrame, admittedByHub = false) =>
-    this.commands.handle(frame, admittedByHub)
+  handleCommand = async (frame: ClientFrame, admittedByHub = false) => {
+    const result = await this.commands.handle(frame, admittedByHub)
+    if (frame.type === 'ASTRA_SET' && frame.action !== 'reload') this.publishOperatorStatus()
+    return result
+  }
 
   handleDemo = async (request: DemoRequest): Promise<DemoReply> => {
     const reply = (

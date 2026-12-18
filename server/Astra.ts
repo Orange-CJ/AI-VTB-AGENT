@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { Writable } from 'node:stream'
-import type { StreamEvent, Usage } from '../contracts/index'
+import { astraModelPattern, type AstraStatus, type StreamEvent, type Usage } from '../contracts/index'
 import type { RequestTrace } from './LLMStreamWorker'
 import { record } from './NativeStream'
 import { Channel, type Prompt, type StreamEngine } from './types'
@@ -10,16 +10,39 @@ import { WorkerProcess } from './WorkerProcess'
 
 type AstraOptions = { home: string; model: string; keywords: string[] }
 
-function isolatedHome(path: string) {
-  if (!isAbsolute(path) || !statSync(path, { throwIfNoEntry: false })?.isDirectory()) throw Error('home')
-  const home = realpathSync(path)
+function isolatedHome(path: string, create = false) {
+  if (!isAbsolute(path)) throw Error('home')
+  const info = statSync(path, { throwIfNoEntry: false })
+  if (info ? !info.isDirectory() : !create) throw Error('home')
+  // Resolve the parent before creating a first-login directory, including through junctions.
+  const home = info ? realpathSync(path) : join(realpathSync(dirname(path)), basename(path))
   for (const dir of [join(homedir(), '.codex'), process.env.CODEX_HOME]) {
-    if (!dir || !existsSync(dir)) continue
-    const rel = relative(realpathSync(dir), home)
+    if (!dir) continue
+    const rel = relative(existsSync(dir) ? realpathSync(dir) : dir, home)
     if (!rel || (!rel.startsWith('..' + sep) && rel !== '..' && !isAbsolute(rel))) throw Error('home')
   }
+  if (!info) mkdirSync(home)
   if (existsSync(join(home, 'config.toml')) || existsSync(join(home, 'AGENTS.md'))) throw Error('home')
+  const auth = lstatSync(join(home, 'auth.json'), { throwIfNoEntry: false })
+  if (auth && (!auth.isFile() || auth.nlink !== 1)) throw Error('home')
   return home
+}
+
+export function hasAstraCredentials(path: string) {
+  try { return existsSync(join(isolatedHome(path), 'auth.json')) }
+  catch { return false }
+}
+
+export function astraProcess(path: string, create = false) {
+  const home = isolatedHome(path, create)
+  const cwd = join(home, 'empty')
+  mkdirSync(cwd, { recursive: true })
+  if (realpathSync(cwd) !== cwd) throw Error('home')
+  const env: Record<string, string> = { CODEX_HOME: home, TEMP: home, TMP: home, RUST_LOG: 'error' }
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v && /^(path|systemroot|comspec|windir|systemdrive|programfiles(\(x86\))?|localappdata|appdata|userprofile|programdata|pathext|processor_architecture|lang|os)$/i.test(k)) env[k] = v
+  }
+  return { cwd, env }
 }
 
 const normalize = (text: string) => text.normalize('NFKC').replace(/\s+/gu, '').toLowerCase()
@@ -27,15 +50,11 @@ const normalize = (text: string) => text.normalize('NFKC').replace(/\s+/gu, '').
 export function astraOptions(env: NodeJS.ProcessEnv): AstraOptions | undefined {
   if (env.VTUBER_ASTRA_ENABLED !== '1') return
   const model = env.VTUBER_ASTRA_MODEL?.trim()
-  if (!model || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model)) {
-    console.warn('astra.disabled: invalid VTUBER_ASTRA_MODEL')
-    return
-  }
+  if (!model || !astraModelPattern.test(model)) return
   const keywords = (env.VTUBER_ASTRA_KEYWORDS ?? '').split(/[,，]/u).map(normalize).filter(Boolean)
   try {
     return { home: isolatedHome(env.VTUBER_ASTRA_HOME ?? ''), model, keywords }
   } catch {
-    console.warn('astra.disabled: VTUBER_ASTRA_HOME must be an existing, isolated Codex directory')
     return
   }
 }
@@ -81,21 +100,16 @@ class Connection {
   private readonly worker: WorkerProcess
   private readonly routes = new Map<number | string, Channel<Frame>>()
   private stopped = false
+  get disconnected() { return this.stopped }
   private spare?: Lane
   private preparing = false
   private seq = 0
   readonly cwd: string
   exhaustedUntil = 0
 
-  constructor(private readonly options: AstraOptions) {
-    const home = isolatedHome(options.home)
-    this.cwd = join(home, 'empty')
-    mkdirSync(this.cwd, { recursive: true })
-    if (realpathSync(this.cwd) !== this.cwd) throw Error('home')
-    const env: Record<string, string> = { CODEX_HOME: home, TEMP: home, TMP: home, RUST_LOG: 'error' }
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v && /^(path|systemroot|comspec|windir|systemdrive|programfiles(\(x86\))?|localappdata|appdata|userprofile|programdata|pathext|processor_architecture|lang|os)$/i.test(k)) env[k] = v
-    }
+  constructor(private readonly options: AstraOptions, private readonly onChange: (source: Connection) => void) {
+    const { cwd, env } = astraProcess(options.home)
+    this.cwd = cwd
     this.worker = new WorkerProcess('codex.exe', ['app-server', '--listen', 'stdio://', ...flags],
       async raw => {
         if (!record(raw) || ('id' in raw && 'method' in raw)) {
@@ -108,6 +122,7 @@ class Connection {
             if ((count(w.usedPercent) ?? 0) >= 100)
               this.exhaustedUntil = Math.max(this.exhaustedUntil, (count(w.resetsAt) ?? 0) * 1000, Date.now() + 60000)
           }
+          if (this.exhaustedUntil > Date.now()) this.onChange(this)
           return
         }
         const key = raw.id ?? object(raw.params).threadId
@@ -120,9 +135,11 @@ class Connection {
   }
 
   private disconnect() {
+    if (this.stopped) return
     this.stopped = true
     for (const channel of this.routes.values()) channel.close()
     this.routes.clear()
+    this.onChange(this)
   }
 
   close() {
@@ -203,7 +220,10 @@ class Connection {
       countMetric('astra.spare.ready')
     } catch (error) {
       if (!this.stopped) {
-        if (error instanceof Limit) this.exhaustedUntil = Math.max(this.exhaustedUntil, Date.now() + 300000)
+        if (error instanceof Limit) {
+          this.exhaustedUntil = Math.max(this.exhaustedUntil, Date.now() + 300000)
+          this.onChange(this)
+        }
         countMetric('astra.spare.failed')
         if (lane) await this.call('thread/unsubscribe', { threadId: lane.id }).catch(() => countMetric('astra.spare.cleanup_failed'))
       }
@@ -269,15 +289,37 @@ export class Astra {
   private lanes = new Map<boolean, Lane>()
   private warming = false
   private blockedUntil = 0
+  private quotaUntil = 0
   private closed = false
   private revision = 0
   private retiring = Promise.resolve()
 
   readonly firstClauseChars = 7
   constructor(private readonly options: AstraOptions, private readonly frames: (pair: boolean, signal: AbortSignal) => Promise<GameFrames | null>,
-    private readonly countMetric: (name: string) => void) {}
+    private readonly countMetric: (name: string) => void,
+    private readonly onStateChange?: (state: AstraStatus['state']) => void) {}
 
   invalidate() { this.revision++ }
+
+  get state(): AstraStatus['state'] {
+    if (this.closed) return 'off'
+    if (Math.max(this.quotaUntil, this.connection?.exhaustedUntil ?? 0) > Date.now()) return 'quota'
+    if (this.warming) return 'warming'
+    return this.connection && !this.connection.disconnected ? 'ready' : 'fallback'
+  }
+
+  private notify() {
+    try { this.onStateChange?.(this.state) }
+    catch { console.error('astra.status.publish_failed') }
+  }
+
+  reload(persona: string) {
+    if (this.closed || this.warming || this.state === 'quota') return false
+    this.retire()
+    this.blockedUntil = 0
+    void this.warm(persona)
+    return true
+  }
 
   private retire() {
     const old = this.connection
@@ -289,21 +331,27 @@ export class Astra {
   private fail(error: unknown) {
     const quota = error instanceof Limit || (this.connection?.exhaustedUntil ?? 0) > Date.now()
     this.blockedUntil = Math.max(this.connection?.exhaustedUntil ?? 0, Date.now() + (quota ? 300000 : 30000))
+    if (quota) this.quotaUntil = this.blockedUntil
     this.countMetric(quota ? 'astra.quota' : 'astra.unavailable')
     console.warn('astra.fallback', quota ? 'quota' : error instanceof Error &&
       /^(home|login|model|tool|closed|timeout|rpc|incomplete|delta)$/.test(error.message) ? error.message : 'unavailable')
     this.retire()
+    if (!this.warming) this.notify()
   }
 
   async warm(persona: string) {
     if (this.closed || this.warming || this.connection || Date.now() < this.blockedUntil) return
     this.warming = true
+    this.notify()
     const revision = this.revision
     const timeout = setTimeout(() => this.retire(), 30000)
     try {
       await this.retiring
       if (this.closed) return
-      const c = this.connection = new Connection(this.options)
+      const c = this.connection = new Connection(this.options, source => {
+        // Late events from a replaced worker must not change the new session's badge.
+        if (this.connection === source && !this.warming) this.notify()
+      })
       await c.initialize()
       for (const game of [false, true]) {
         const lane = await c.lane(persona, game)
@@ -319,12 +367,15 @@ export class Astra {
     } finally {
       clearTimeout(timeout)
       this.warming = false
+      if (!this.closed) this.notify()
     }
   }
 
   async close() {
+    if (this.closed) return this.retiring
     this.closed = true
     this.retire()
+    this.notify()
     await this.retiring
   }
 

@@ -409,6 +409,26 @@ test('host settings broadcasts and stale save acknowledgements preserve panel dr
   })
 })
 
+test('RoutingStore accepts Astra issue and running model changes without a settings revision', t => {
+  const bus = new Bus()
+  const store = new RoutingStore({ bus, connected: true, confirmed: null } as PanelContext)
+  t.after(() => store.dispose())
+  const astra = { state: 'fallback', login: 'stored', runningModel: 'one', enabled: true, model: 'one', issue: '', revision: 0 } as const
+  const status = { llm: 'idle' as const, failures: 0, cooldownMs: 0, lastReplyAt: null, current: null,
+    waiting: [], recentPaid: [], paused: false, busy: false, astra }
+  bus.emit('operator_status', status)
+  const initial = store.getSnapshot()
+  bus.emit('operator_status', { ...status, astra: { ...astra } })
+  assert.equal(store.getSnapshot(), initial)
+  const issue = { ...astra, issue: 'login' }
+  bus.emit('operator_status', { ...status, astra: issue })
+  assert.equal(store.getSnapshot().astra?.issue, 'login')
+  bus.emit('operator_status', { ...status, astra: { ...issue, runningModel: 'two' } })
+  assert.equal(store.getSnapshot().astra?.runningModel, 'two')
+  bus.emit('operator_status', { ...status, astra: { ...issue, runningModel: 'two', login: 'waiting' } })
+  assert.equal(store.getSnapshot().astra?.login, 'waiting')
+})
+
 test('RoutingStore hot-switches danmaku source and respects availability', t => {
   const bus = new Bus()
   const sent: Array<Record<string, unknown>> = []

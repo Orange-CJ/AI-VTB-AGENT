@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { posix } from 'node:path'
 import { WebSocketServer, WebSocket } from 'ws'
-import { emotionTags, initial, isViewportRequestId, MAX_DEMO_BODY_BYTES, MAX_DEMO_SAMPLES, modelId } from '../contracts/index'
+import { astraModelPattern, emotionTags, initial, isViewportRequestId, MAX_DEMO_BODY_BYTES, MAX_DEMO_SAMPLES, modelId } from '../contracts/index'
 import type {
   BliveChatHostStatus,
   ClientFrame,
@@ -172,6 +172,14 @@ export function decodeControl(raw: unknown): ClientFrame {
     return { type: raw.type, requestId: raw.requestId, source: raw.source }
   if (raw.type === 'BLIVECHAT_HOST_SET' && (raw.action === 'start' || raw.action === 'stop'))
     return { type: raw.type, requestId: raw.requestId, action: raw.action }
+  if (raw.type === 'ASTRA_SET' && typeof raw.revision === 'number' && Number.isSafeInteger(raw.revision) && raw.revision >= 0) {
+    const base = { type: raw.type, requestId: raw.requestId, revision: raw.revision } as const
+    if (raw.action === 'reload' || raw.action === 'login') return { ...base, action: raw.action }
+    if (raw.action === 'save' && typeof raw.enabled === 'boolean' && typeof raw.model === 'string' &&
+        (astraModelPattern.test(raw.model) || (!raw.enabled && raw.model === '')))
+      return { ...base, action: raw.action, enabled: raw.enabled, model: raw.model }
+    throw new Error('请填写有效的 Astra 模型 ID')
+  }
   if (raw.type === 'STAGE_SYNC') {
     const sync: { type: 'STAGE_SYNC'; requestId: string; viewportModelId?: string } & StageSync = {
       type: 'STAGE_SYNC',

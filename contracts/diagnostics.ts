@@ -34,7 +34,19 @@ export interface ReplyStatus {
   recentPaid: (ReplyItem & { outcome: PaidOutcome; at: number })[]
 }
 export type QueueAction = { op: 'pause' | 'resume' } | { op: 'skip' | 'pin' | 'unpin' | 'reply'; id: string }
+export const astraStates = ['off', 'warming', 'ready', 'fallback', 'quota'] as const
+export const astraLoginStates = ['missing', 'stored', 'waiting', 'success', 'failed'] as const
+export interface AstraStatus {
+  login: typeof astraLoginStates[number]
+  state: typeof astraStates[number]
+  runningModel: string
+  enabled: boolean
+  model: string
+  revision: number
+  issue: string
+}
 export interface OperatorStatus extends ReplyStatus {
+  astra?: AstraStatus
   llm: typeof llmStates[number]
   cooldownMs: number
   lastReplyAt: number | null

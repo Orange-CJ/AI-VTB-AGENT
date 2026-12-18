@@ -33,7 +33,8 @@ import { DanmakuInputManager } from './DanmakuInputManager'
 import { BliveChatHostManager, resolveBliveChatExecutable } from './BliveChatHostManager'
 import { AuditSession } from './AuditSession'
 import { TurnCoordinator } from './TurnCoordinator'
-import { Astra, astraOptions } from './Astra'
+import { Astra } from './Astra'
+import { loadAstraControl } from './AstraControl'
 import { PluginHost } from './PluginHost'
 import { ExternalEvents, externalTokens } from './ExternalEvents'
 
@@ -204,7 +205,10 @@ const inputManager = new DanmakuInputManager({
 })
 metrics.readDanmakuState = () => inputManager.state
 
-const astraConfig = replay === null && llmKey ? astraOptions(process.env) : undefined
+const astraControl = replay === null ? await loadAstraControl(runtimeDirectory, !!llmKey, process.env, {
+  signal: shutdown.signal, publish: () => coordinator.publishOperatorStatus(),
+}) : undefined
+const astraConfig = astraControl?.config
 const pluginHost = replay !== null && pluginsConfig === undefined ? null : await PluginHost.load(pluginsConfig, runtimeDirectory, {
   astraEnabled: !!astraConfig,
   python: config.python,
@@ -229,10 +233,13 @@ const pluginHost = replay !== null && pluginsConfig === undefined ? null : await
 
 if (pluginHost) tts.onGpuBusy = busy => pluginHost.pauseVision(busy)
 const astra = astraConfig && pluginHost ? new Astra(astraConfig, (pair, signal) => pluginHost.gameFrames(pair, signal),
-  name => metrics.count(name)) : undefined
+  name => metrics.count(name), () => coordinator.publishOperatorStatus()) : undefined
 
 const coordinator: TurnCoordinator = new TurnCoordinator({
   replyProvider: astra,
+  getAstraStatus: astraControl && (() => astraControl.status(astra)),
+  controlAstra: astraControl && (frame => astraControl.control(
+    frame, astra, coordinator.currentSettings.persona, coordinator.operatorStatus.busy)),
   config,
   getLlmKey: () => llmKey,
   runtimeDirectory,

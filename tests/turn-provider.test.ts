@@ -1,12 +1,14 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdir, writeFile } from 'node:fs/promises'
+import childProcess, { ChildProcess, type SpawnOptions } from 'node:child_process'
+import { mkdir, readFile, rmdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type ServerResponse } from 'node:http'
 import { timing } from '../contracts/index'
 import { parseRetryAfterMs } from '../server/TurnCoordinator'
 import { Astra, astraOptions, gameRoute } from '../server/Astra'
+import { loadAstraControl } from '../server/AstraControl'
 import { WorkerProcess } from '../server/WorkerProcess'
 import { fixtureDir } from './fixtures/workspace'
 import { makeEvent } from './fixtures'
@@ -51,6 +53,92 @@ test('Astra rejects relative, active, nested and configured homes before spawnin
     assert.deepEqual(metrics, ['astra.unavailable'])
   }
   assert.equal(start.mock.callCount(), 0)
+})
+
+test('Astra browser login isolates credentials, serializes attempts and never starts a model', async t => {
+  const runtime = await fixtureDir(t), local = await fixtureDir(t)
+  const signal = new AbortController()
+  const publish = t.mock.fn()
+  const launch = t.mock.method(childProcess, 'spawn', () => new ChildProcess())
+  const home = join(local, 'vtuber-astra')
+  const env = { LOCALAPPDATA: local }
+  const control = await loadAstraControl(runtime, true, env, { signal: signal.signal, publish })
+  const login = () => control.control({ action: 'login', requestId: 'auth', revision: 0 }, undefined, '', false)
+  assert.equal(control.status().login, 'missing')
+  assert.equal((await login()).ok, true)
+  assert.equal(control.status().login, 'waiting')
+  assert.equal((await login()).ok, false)
+  assert.equal(launch.mock.callCount(), 1)
+  const first = launch.mock.calls[0]
+  const [exe, args, options] = first.arguments as unknown as [string, string[], SpawnOptions]
+  assert.equal(exe, 'codex.exe')
+  assert.equal(args.at(-1), 'login')
+  assert.ok(args.includes('cli_auth_credentials_store="file"'))
+  assert.equal(options.env?.CODEX_HOME, home)
+  assert.equal(options.env?.OPENAI_API_KEY, undefined)
+  assert.equal(options.stdio, 'ignore')
+  assert.equal(options.signal, signal.signal)
+  assert.equal(options.timeout, 240000)
+  first.result!.emit('close', 1)
+  assert.equal(control.status().login, 'failed')
+  assert.equal((await login()).ok, true)
+  const failed = launch.mock.calls[1].result!
+  failed.emit('error', new Error('ENOENT'))
+  assert.equal(control.status().login, 'failed')
+  assert.equal(publish.mock.callCount(), 2)
+  assert.equal((await login()).ok, true)
+  failed.emit('close', -1)
+  assert.equal(control.status().login, 'waiting')
+  assert.equal(publish.mock.callCount(), 2)
+  await writeFile(join(home, 'auth.json'), '{}')
+  launch.mock.calls[2].result!.emit('close', 0)
+  assert.equal(publish.mock.callCount(), 3)
+  assert.equal(control.status().login, 'success')
+  assert.equal(control.status().enabled, false)
+  assert.equal(control.config, undefined)
+  assert.equal((await loadAstraControl(runtime, true, env)).status().login, 'stored')
+  signal.abort()
+  assert.equal((await login()).ok, false)
+})
+
+test('Astra preferences fail closed on corrupt data and serialize direct saves without leaking startup warnings', async t => {
+  const runtime = await fixtureDir(t), home = await fixtureDir(t)
+  const path = join(runtime, 'astra.json')
+  const env = { VTUBER_ASTRA_ENABLED: '1', VTUBER_ASTRA_MODEL: 'fixture', VTUBER_ASTRA_HOME: home }
+  await writeFile(path, '{')
+  const control = await loadAstraControl(runtime, true, env)
+  assert.equal(control.config, undefined)
+  assert.match(control.status().issue, /astra.json/)
+  const save = { action: 'save', requestId: 'save', revision: 0, enabled: true, model: 'one' } as const
+  const warn = t.mock.method(console, 'warn', () => {})
+  await writeFile(join(home, 'config.toml'), '')
+  assert.equal((await control.control(save, undefined, '', false)).ok, false)
+  assert.equal(warn.mock.callCount(), 0)
+  const valid = { ...env, VTUBER_ASTRA_HOME: await fixtureDir(t) }
+  const other = await loadAstraControl(runtime, true, valid)
+  const results = await Promise.all([other.control(save, undefined, '', false),
+    other.control({ ...save, model: 'two' }, undefined, '', false)])
+  assert.deepEqual(results.map(r => r.ok), [true, false])
+  assert.equal(other.status().revision, 1)
+  assert.equal(other.status().issue, '')
+  assert.equal(other.config, undefined)
+  assert.equal((await other.control(save, undefined, '', false)).ok, false)
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { enabled: true, model: 'one' })
+  assert.equal((await loadAstraControl(runtime, true, valid)).config?.model, 'one')
+})
+
+test('Astra failed save releases the writer without advancing the revision', async t => {
+  const runtime = await fixtureDir(t)
+  const control = await loadAstraControl(runtime, true, {})
+  const path = join(runtime, 'astra.json')
+  await mkdir(path)
+  const save = () => control.control({ action: 'save', requestId: 'off', revision: 0, enabled: false, model: '' },
+    undefined, '', false)
+  await assert.rejects(save())
+  assert.equal(control.status().revision, 0)
+  await rmdir(path)
+  assert.equal((await save()).ok, true)
+  assert.equal(control.status().revision, 1)
 })
 
 async function setupAstra(t: TestContext, rotationMs = 0) {
@@ -116,10 +204,11 @@ async function setupAstra(t: TestContext, rotationMs = 0) {
     }
     await finish()
   })
+  const changes: string[] = []
   const astra = new Astra({ home, model: 'fixture-vision', keywords: [] }, async () => {
     const captured = now - 350
     return { scene: state.scene, images: ['jpeg'], valid: () => now - captured < 750 }
-  }, key => metrics.push(key))
+  }, key => metrics.push(key), next => changes.push(next))
   t.after(() => astra.close())
   await astra.warm('host')
   const turn = async (persona = 'host', expected = state.fail ? 'backup' : 'ok') => {
@@ -132,8 +221,36 @@ async function setupAstra(t: TestContext, rotationMs = 0) {
     }
     assert.equal(text, expected)
   }
-  return { astra, state, turn, start, close, calls, metrics, get resumeUnsubscribe() { return resumeUnsubscribe } }
+  return { astra, state, turn, start, close, calls, metrics, changes, home, get resumeUnsubscribe() { return resumeUnsubscribe } }
 }
+
+test('Astra reports cold start and reload outcomes without any chat and rejects busy or quota reloads', async t => {
+  const { astra, home, state, changes, start } = await setupAstra(t)
+  const control = await loadAstraControl(await fixtureDir(t), true, {
+    VTUBER_ASTRA_ENABLED: '1', VTUBER_ASTRA_MODEL: 'fixture-vision', VTUBER_ASTRA_HOME: home,
+  })
+  const reload = (busy = false) => control.control({ action: 'reload', requestId: 'reload', revision: 0 }, astra, 'host', busy)
+  assert.deepEqual(changes, ['warming', 'ready'])
+  assert.equal((await reload(true)).ok, false)
+  state.fail = true
+  assert.equal((await reload()).ok, true)
+  assert.equal((await reload()).ok, false)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(changes.slice(-2), ['warming', 'fallback'])
+  state.fail = false
+  assert.equal((await reload()).ok, true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(changes.slice(-2), ['warming', 'ready'])
+  state.warmup = 'limit'
+  assert.equal((await reload()).ok, true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(changes.slice(-2), ['warming', 'quota'])
+  assert.equal(control.status(astra).state, 'quota')
+  assert.equal((await reload()).ok, false)
+  assert.equal(start.mock.callCount(), 4)
+  await astra.close()
+  assert.equal(changes.at(-1), 'off')
+})
 
 test('Astra shutdown during rotation cannot start a fallback request', async t => {
   const fixture = await setupAstra(t)
@@ -207,13 +324,14 @@ test('Astra routes a delayed warmup separately and reuses it only after completi
 })
 
 test('Astra backs off on a background warmup limit without losing the finished reply', async t => {
-  const { state, turn, start, calls, metrics } = await setupAstra(t)
+  const { state, turn, start, calls, metrics, changes } = await setupAstra(t)
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
   state.warmup = 'limit'
   await turn()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(metrics.at(-1), 'astra.spare.failed')
+  assert.equal(changes.at(-1), 'quota')
   now += 299_999
   await turn('host', 'backup')
   await turn('host', 'backup')

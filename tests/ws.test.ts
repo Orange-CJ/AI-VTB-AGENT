@@ -69,6 +69,19 @@ test('diagnostics require operator auth and count only connected self-reported O
   stage.close()
 })
 
+test('Astra controls whitelist the revision, action and model, never a login path', () => {
+  const save = { type: 'ASTRA_SET', requestId: 'test', revision: 0, action: 'save', enabled: true, model: 'model-1.0' }
+  assert.deepEqual(decodeControl({ ...save, home: 'ignored' }), save)
+  assert.deepEqual(decodeControl({ ...save, action: 'reload' }),
+    { type: save.type, requestId: save.requestId, revision: 0, action: 'reload' })
+  assert.deepEqual(decodeControl({ ...save, action: 'login', home: 'ignored', args: ['ignored'] }),
+    { type: save.type, requestId: save.requestId, revision: 0, action: 'login' })
+  for (const patch of [{ revision: -1 }, { revision: 1.1 }, { action: 'start' }, { enabled: 1 },
+    { model: '' }, { model: '../file' }, { model: 'x'.repeat(129) }]) {
+    assert.throws(() => decodeControl({ ...save, ...patch }))
+  }
+})
+
 test('reply controls validate scope and only operator sockets receive queue snapshots or issue commands', { timeout: 4000 }, async t => {
   assert.throws(() => decodeControl({ type: 'BARGE_IN', requestId: '1', scope: 'typo' }))
   assert.throws(() => decodeControl({ type: 'QUEUE_CONTROL', requestId: '2', op: 'skip' }))
@@ -95,13 +108,14 @@ test('reply controls validate scope and only operator sockets receive queue snap
     })
     await once(ws, 'open')
     ws.send(JSON.stringify({ type: 'QUEUE_CONTROL', requestId: 'reject-stage', op: 'pause' }))
+    ws.send(JSON.stringify({ type: 'ASTRA_SET', requestId: 'reload', revision: 0, action: 'reload' }))
     server.publish({ type: 'operator_status', ...status })
     server.publish({ type: 'tick', at: 0 })
     await done
     if (operator) assert.ok(frames.length >= 2)
     else assert.deepEqual(frames, [])
   }
-  assert.equal(commands.length, 2)
+  assert.deepEqual(commands.map(c => c.type), ['QUEUE_CONTROL', 'ASTRA_SET', 'QUEUE_CONTROL', 'ASTRA_SET'])
 })
 
 test('invalid HTTP request target receives 400 and the next valid request succeeds', async t => {

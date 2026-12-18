@@ -8,7 +8,7 @@
 
 **项目免费，运行在 Windows 上，目前是早期开发版本。** 仓库提供源码，想先跑测试，装好 Node.js 就可以了。想让角色开口，还需要自己编译语音程序，准备模型权重和有权使用的音色。建议先听到第一句话，再接入自己的 Live2D 角色和直播间。
 
-[安装与运行指南](docs/USAGE.zh-CN.md) · [常见问题](docs/DIAGNOSTICS.zh-CN.md) · [文档索引](#文档索引)
+[安装与运行指南](docs/USAGE.zh-CN.md) · [常见问题](docs/DIAGNOSTICS.zh-CN.md) · [实验性功能](#实验性功能) · [文档索引](#文档索引)
 
 ## 运行环境与硬件要求
 
@@ -79,6 +79,12 @@ node tools/accept.mjs tts --config config.local.json --text "晚上好呀，听�
 
 `--demo` 会开启演示接口，仍可能连接你配置的服务。回放录制过的弹幕时，内容也可能被发送到模型服务。用真实观众的消息做测试前，请先检查回放文件和数据去向。
 
+## 实验性功能
+
+**[Astra 弹幕回复](docs/ASTRA.zh-CN.md)默认关闭。** 在控制台「路由 → Astra」独立登录，填写模型 ID，开启并保存后重启内核。之后可点「重载 Astra」重建会话，预热会消耗两次模型请求。
+
+启用后，人设、选中的弹幕和对话上下文会发给 OpenAI。只聊文字无需开启识图。只有另行选择游戏窗口并启动云端看图，才会发送游戏画面。
+
 ## 反馈硬件兼容性
 
 欢迎[填写硬件兼容性反馈表](https://github.com/Orange-CJ/AI-VTB-AGENT/issues/new?template=hardware-compatibility.yml)，尤其是使用 RTX 30 系、40 系或 6 GB 显卡的朋友。编译失败、只试听过一句或已经用 OBS 连续录制，都可以反馈。也可以先[查看已有反馈](https://github.com/Orange-CJ/AI-VTB-AGENT/issues?q=is%3Aissue+%22%E7%A1%AC%E4%BB%B6%E5%85%BC%E5%AE%B9%E6%80%A7%22+in%3Atitle)。
@@ -87,7 +93,7 @@ node tools/accept.mjs tts --config config.local.json --text "晚上好呀，听�
 
 ## 文档索引
 
-[全部文档](docs/INDEX.zh-CN.md) · [工作原理](ARCHITECTURE.zh-CN.md) · [插件与梗百科](docs/PLUGIN-HOOKS.zh-CN.md) · [故障排查](docs/DIAGNOSTICS.zh-CN.md) · [功能与限制](IMPLEMENTATION.zh-CN.md) · [第三方说明](THIRD_PARTY.md) · [自动化检查](.github/workflows/check.yml)
+[全部文档](docs/INDEX.zh-CN.md) · [工作原理](ARCHITECTURE.zh-CN.md) · [Astra（实验性）](docs/ASTRA.zh-CN.md) · [插件与梗百科](docs/PLUGIN-HOOKS.zh-CN.md) · [故障排查](docs/DIAGNOSTICS.zh-CN.md) · [功能与限制](IMPLEMENTATION.zh-CN.md) · [第三方说明](THIRD_PARTY.md) · [自动化检查](.github/workflows/check.yml)
 
 ## 关于免费使用、创作者权益及版权问题的郑重声明与免责声明
 

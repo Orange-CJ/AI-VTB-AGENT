@@ -1,16 +1,19 @@
-import { useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import {
   AudioLines,
   ExternalLink,
+  LogIn,
   MessageSquareHeart,
   Play,
   Radio,
+  RotateCw,
   Save,
   SlidersHorizontal,
   Square,
   Volume2,
 } from 'lucide-react'
-import type { RoutingStore } from '../state/panelStores'
+import { astraModelPattern, type AstraStatus } from '../../../contracts/index'
+import type { RoutingSnapshot, RoutingStore } from '../state/panelStores'
 import {
   AckBanner,
   StatusPill,
@@ -41,6 +44,104 @@ function hostBadge(state: ReturnType<RoutingStore['getSnapshot']>['hostState']):
     default:
       return { label: '未运行', tone: 'muted' }
   }
+}
+
+const exampleModel = 'gpt-6.3-astra'
+const loginLabels = {
+  missing: '首次使用请先独立登录，浏览器将打开授权页。',
+  waiting: '请在本机浏览器完成授权，最多等待 4 分钟。',
+  stored: '已检测到独立登录凭据',
+  success: '独立登录成功',
+  failed: '登录未完成。请检查 codex.exe 和浏览器后重试。',
+}
+const astraBadges: Record<AstraStatus['state'], { label: string; tone: TallyTone }> = {
+  off: { label: '已关闭', tone: 'muted' },
+  warming: { label: '正在预热', tone: 'info' },
+  ready: { label: '已就绪', tone: 'ok' },
+  fallback: { label: '备用模型接管', tone: 'warn' },
+  quota: { label: '额度冷却', tone: 'warn' },
+}
+
+function AstraCard({ status, state, store }: { status: AstraStatus; state: RoutingSnapshot; store: RoutingStore }) {
+  const [enabled, setEnabled] = useState(status.enabled)
+  const [model, setModel] = useState(status.model)
+  const id = model.trim()
+  const dirty = enabled !== status.enabled || id !== status.model
+  const modelError = !id ? (enabled ? '启用前请填写模型 ID。' : '')
+    : /\s/.test(id) ? '模型 ID 不能包含空格，请用短横线连接。'
+    : !astraModelPattern.test(id) ? '请以字母或数字开头，只能使用字母、数字、点、短横线和下划线。' : ''
+  const pending = state.astraAck?.tone === 'pending'
+  const restart = (status.enabled ? status.model : '') !== status.runningModel
+  const waiting = status.login === 'waiting'
+  const blocked = pending ? '正在提交，请稍候。' : waiting ? '请先完成浏览器授权。' : ''
+  const saveReason = blocked || modelError || (!dirty && !status.issue ? '设置没有改动。' : '')
+  const reloadReason = blocked || (dirty ? '请先保存或还原改动。'
+    : restart ? '设置待生效，请重启内核。'
+    : status.state === 'off' ? '需先启用 Astra 并重启内核。'
+    : status.state === 'warming' ? '请等待预热完成。'
+    : status.state === 'quota' ? '请等待额度恢复。'
+    : state.astraBusy ? '请等待当前轮结束。' : '')
+  const loginReason = blocked || (state.astraBusy ? '请等待当前轮结束。' : '')
+  return (
+    <StudioCard title="Astra · 实验性回复模型" icon={<Radio className="w-3.5 h-3.5" />}
+      badge={<StatusPill {...astraBadges[status.state]} />}
+      hint="启用后会将人设、选中弹幕及上下文发给 OpenAI。云端看图需另行选窗开启。">
+      <div className="flex flex-col gap-2.5">
+        <StudioSwitch label="下次启动启用 Astra" checked={enabled} disabled={pending} onChange={setEnabled}
+          hint="开关和模型保存后需重启内核。" />
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-studio-well p-2.5">
+          <p role="status" className="plugin-help flex-1 min-w-36">{loginLabels[status.login]}
+            {loginReason && !waiting && (status.state === 'off' || status.state === 'fallback') && ' ' + loginReason}
+          </p>
+          {(status.state === 'off' || status.state === 'fallback') && (
+            <StudioButton size="sm" disabled={!!loginReason} title={loginReason || '在本机浏览器授权，不切换现用 Codex 账号'}
+              onClick={() => store.controlAstra({ action: 'login' })}>
+              <LogIn size={14} />{waiting ? '等待授权' : status.login === 'stored' || status.login === 'success' ? '重新登录' : '独立登录'}
+            </StudioButton>
+          )}
+        </div>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[11.5px] text-slate-300">模型 ID · 固定 low 档</span>
+          <StudioInput maxLength={128} value={model} disabled={pending} placeholder={'例如 ' + exampleModel}
+            spellCheck={false} autoCapitalize="none" aria-invalid={!!modelError} aria-describedby="astra-example astra-save-hint"
+            onChange={e => setModel(e.currentTarget.value)} />
+        </label>
+        <div id="astra-example" className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="plugin-help">示例 <code className="select-text">{exampleModel}</code></span>
+          {!pending && id !== exampleModel && <StudioButton variant="ghost" size="xs" onClick={() => setModel(exampleModel)}>
+            填入示例
+          </StudioButton>}
+        </div>
+        {status.issue && <p className="studio-error">{status.issue}</p>}
+        {restart && !status.issue && <p role="status" className="text-xs text-amber-300">
+          {status.runningModel ? '当前仍在使用 ' + status.runningModel + '。' : '当前仍使用原回复模型。'}
+          请退出并重启内核，刷新页面不会生效。
+        </p>}
+        <div className="grid grid-cols-2 gap-3">
+          <div className="flex flex-col gap-1.5" title={saveReason || undefined}>
+            <StudioButton variant="primary" disabled={!!saveReason} aria-describedby="astra-save-hint"
+              onClick={() => store.controlAstra({ action: 'save', enabled, model: id })}>
+              <Save size={14} />保存设置
+            </StudioButton>
+            <span id="astra-save-hint" className={modelError ? 'studio-error' : 'plugin-help text-xs'} aria-live="polite">
+              {saveReason || '保存后重启内核生效。'}
+            </span>
+          </div>
+          <div className="flex flex-col gap-1.5" title={reloadReason || undefined}>
+            <StudioButton disabled={!!reloadReason} aria-describedby="astra-reload-hint"
+              onClick={() => store.controlAstra({ action: 'reload' })}>
+              <RotateCw size={14} />重载 Astra
+            </StudioButton>
+            <span id="astra-reload-hint" className="plugin-help text-xs" aria-live="polite">
+              {reloadReason || '重建会话，预热消耗两次请求。'}
+            </span>
+          </div>
+        </div>
+        {status.state === 'fallback' && <p className="plugin-help">请检查独立登录、模型权限和内核日志。</p>}
+        <AckBanner ack={state.astraAck ?? null} />
+      </div>
+    </StudioCard>
+  )
 }
 
 export function RoutingPanel({ store }: { store: RoutingStore }) {
@@ -111,6 +212,8 @@ export function RoutingPanel({ store }: { store: RoutingStore }) {
           </div>
         </div>
       </StudioCard>
+
+      {state.astra && <AstraCard key={state.astra.revision} status={state.astra} state={state} store={store} />}
 
       <StudioCard title="模型与语音引擎" icon={<AudioLines className="w-3.5 h-3.5" />}>
         <div className="flex flex-col gap-2.5">

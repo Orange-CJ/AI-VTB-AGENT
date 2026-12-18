@@ -1,4 +1,4 @@
-import type { DanmakuSource, LiveDanmakuSource, Thinking as ThinkingMode, ViewportState } from '../../../contracts/index'
+import type { AstraCommand, AstraStatus, DanmakuSource, LiveDanmakuSource, Thinking as ThinkingMode, ViewportState } from '../../../contracts/index'
 import type { StageModel } from '../bus'
 import { loadStoredViewport, type Calibration } from '../calibration'
 import { SettingsDraft, settingsWrite, trackRequest, type ModelSwitchResult, type PanelContext } from '../panels/shared'
@@ -356,6 +356,9 @@ function isSafeLocalBliveUrl(url: string | null | undefined): boolean {
 }
 
 export interface RoutingSnapshot {
+  readonly astra?: AstraStatus
+  readonly astraBusy?: boolean
+  readonly astraAck?: AckState
   readonly activeSource: DanmakuSource
   readonly sourceStatus: string
   readonly webDisabled: boolean
@@ -389,6 +392,7 @@ export class RoutingStore {
   private readonly unsubs: Array<() => void>
   private pendingSwitchId: string | null = null
   private pendingHostReqId: string | null = null
+  private pendingAstraId: string | null = null
   private latestHealthSource: DanmakuSource | undefined
   private readonly samplingDraft = new SettingsDraft<'voice' | 'temperature' | 'top_p'>()
   private readonly idleDraft = new SettingsDraft<'enabled' | 'interval' | 'streamTopic' | 'streamActivity'>()
@@ -426,6 +430,16 @@ export class RoutingStore {
     this.sync(false)
 
     this.unsubs = [
+      ctx.bus.on('operator_status', ({ astra, busy }) => {
+        if (!astra && !this.snapshot.astra) return
+        const previous = this.snapshot.astra
+        if (previous && astra && previous.revision === astra.revision && previous.state === astra.state &&
+            previous.issue === astra.issue && previous.runningModel === astra.runningModel && previous.login === astra.login &&
+            previous.enabled === astra.enabled && previous.model === astra.model &&
+            this.snapshot.astraBusy === busy) return
+        this.snapshot = { ...this.snapshot, astra, astraBusy: busy }
+        this.emit()
+      }),
       ctx.bus.on('settings', e => {
         this.latestHealthSource = e.danmakuSource ?? this.latestHealthSource
         this.sync()
@@ -448,6 +462,8 @@ export class RoutingStore {
           }
           this.pendingSwitchId = null
           this.pendingHostReqId = null
+          this.pendingAstraId = null
+          this.snapshot = { ...this.snapshot, astra: undefined, astraAck: undefined }
           this.samplingDraft.disconnect()
           this.idleDraft.disconnect()
           if (Object.keys(extra).length) this.snapshot = { ...this.snapshot, ...extra }
@@ -455,6 +471,12 @@ export class RoutingStore {
         this.sync()
       }),
       ctx.bus.on('ack', e => {
+        if (e.requestId === this.pendingAstraId) {
+          this.pendingAstraId = null
+          this.snapshot = { ...this.snapshot, astraAck: { tone: e.ok ? 'ok' : 'err', text: e.message } }
+          this.emit()
+          return
+        }
         if (this.samplingAckRequests.has(e.requestId)) {
           this.snapshot = {
             ...this.snapshot,
@@ -518,6 +540,15 @@ export class RoutingStore {
     }
     this.sync()
     this.ctx.client.send({ type: 'DANMAKU_SOURCE_SET', requestId, source })
+  }
+
+  controlAstra = (command: AstraCommand): void => {
+    const status = this.snapshot.astra
+    if (!status || !this.ctx.connected || this.pendingAstraId) return
+    const requestId = this.pendingAstraId = crypto.randomUUID()
+    this.snapshot = { ...this.snapshot, astraAck: { tone: 'pending', text: '正在提交…' } }
+    this.emit()
+    this.ctx.client.send({ type: 'ASTRA_SET', requestId, revision: status.revision, ...command })
   }
 
   controlHost = (action: 'start' | 'stop'): void => {

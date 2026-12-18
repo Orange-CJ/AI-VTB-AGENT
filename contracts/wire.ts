@@ -461,7 +461,10 @@ export type Payload<M, K extends keyof M = keyof M> = { [P in K]: { type: P } & 
 /** seq 按连接递增，从 1 开始；sentAt 沿用 REF，t_server 与它同一 Unix ms。 */
 export type ServerFrame = Payload<ServerPayloads> & { seq: number; sentAt: number; t_server: number }
 type Write = { requestId: string; revision: number }
+export const astraModelPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
+export type AstraCommand = { action: 'save'; enabled: boolean; model: string } | { action: 'reload' } | { action: 'login' }
 export interface ClientPayloads {
+  ASTRA_SET: Write & AstraCommand
   MOOD_SET: { op: 'read'; requestId: string } | (Write & { op: 'write'; mood_baseline: Mood })
   SETTINGS_SET: Write & { patch: Partial<Omit<Settings, 'revision' | 'mood_baseline'>> }
   DANMAKU_SOURCE_SET: { requestId: string; source: LiveDanmakuSource }

@@ -1,4 +1,5 @@
-import { llmStates, paidOutcomes, replyLimits, timingStages, type OperatorDiagnostics, type OperatorStatus } from '../../../contracts/diagnostics'
+import { astraLoginStates, astraStates, llmStates, paidOutcomes, replyLimits, timingStages, type OperatorDiagnostics, type OperatorStatus } from '../../../contracts/diagnostics'
+import { astraModelPattern } from '../../../contracts/wire'
 import { decodeModelPath } from '../../../contracts/modelAssets.mjs'
 import { watchOperatorResource, type OperatorContext, type ReadStatus } from './operatorPolling'
 
@@ -24,12 +25,20 @@ export const llmLabels: Record<OperatorStatus['llm'], string> = {
   receiving: '接收中', idle: '空闲', timeout: '响应超时', error: '请求失败',
 }
 
+function isAstraStatus(v: unknown) {
+  return record(v) && astraStates.some(state => state === v.state) && count(v.revision) &&
+    astraLoginStates.some(login => login === v.login) &&
+    typeof v.enabled === 'boolean' && typeof v.issue === 'string' &&
+    [v.model, v.runningModel].every(id => id === '' || (typeof id === 'string' && astraModelPattern.test(id)))
+}
+
 export function isOperatorStatus(v: unknown): v is OperatorStatus {
   const item = (x: unknown): x is Record<string, unknown> => record(x) &&
     typeof x.id === 'string' && x.id.length > 0 && x.id.length <= 80 &&
     typeof x.kind === 'string' && ['chat', 'sc', 'gift', 'guard'].includes(x.kind) &&
     typeof x.nickname === 'string' && typeof x.text === 'string'
   return record(v) && validLlm(v.llm) && count(v.cooldownMs) && count(v.failures) &&
+    (v.astra === undefined || isAstraStatus(v.astra)) &&
     typeof v.paused === 'boolean' && typeof v.busy === 'boolean' && (v.current === null || item(v.current)) &&
     Array.isArray(v.waiting) && v.waiting.length <= replyLimits.pending &&
     v.waiting.every(x => item(x) && typeof x.pinned === 'boolean' && count(x.remainingMs)) &&

@@ -95,6 +95,12 @@ test('operator renders nine panels and isolates operator tools from viewers and 
   const panel = renderToStaticMarkup(createElement(QueuePanel, { store: stores.telemetry }))
   assert.match(panel, /恢复接话/)
   assert.match(panel, /&lt;SC&gt;/)
+  const astra = { state: 'off', runningModel: '', login: 'stored', enabled: false, model: '', revision: 0, issue: '' } as const
+  const renderRouting = () => renderToStaticMarkup(createElement(RoutingPanel, { store: stores.routing }))
+  bus.emit('operator_status', { ...status, astra })
+  assert.match(renderRouting(), /已检测到独立登录凭据.*gpt-6\.3-astra.*填入示例.*设置没有改动.*需先启用 Astra 并重启内核/)
+  bus.emit('operator_status', { ...status, astra: { ...astra, login: 'waiting' } })
+  assert.match(renderRouting(), /等待授权.*请先完成浏览器授权/)
   assert.match(panel, /已置顶 · 剩 2 秒/)
   assert.match(panel, /已撤回/)
   assert.doesNotMatch(panel, /不可显示|已删除/)

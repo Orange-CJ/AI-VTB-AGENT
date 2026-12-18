@@ -26,6 +26,7 @@ export interface OperatorDeps {
   validateModelUrl?: (modelUrl: string) => Promise<ModelAssetValidation>
   switchDanmakuSource?: (source: LiveDanmakuSource) => Promise<void>
   controlBlivechatHost?: (action: 'start' | 'stop') => Promise<string>
+  controlAstra?: (frame: ClientPayloads['ASTRA_SET']) => Promise<{ ok: boolean; message: string }>
 }
 
 interface OperatorActions extends Pick<StandaloneWSServer, 'updateSettings' | 'updateStageState'> {
@@ -83,6 +84,17 @@ export class OperatorCommands {
       return
     }
     if (frame.type === 'STAGE_SYNC') return this.syncStage(frame, ack)
+    if (frame.type === 'ASTRA_SET') {
+      if (!this.deps.controlAstra) return ack(false, '当前运行模式不支持 Astra')
+      try {
+        const result = await this.deps.controlAstra(frame)
+        return ack(result.ok, result.message)
+      } catch (error) {
+        ack(false, 'Astra 操作失败，请检查运行目录权限和内核日志。')
+        console.error('astra.control', error instanceof Error ? error.name : 'unknown')
+        return { writeError: error }
+      }
+    }
     if (frame.type === 'BLIVECHAT_HOST_SET') {
       if (!this.deps.controlBlivechatHost) {
         ack(false, '当前运行模式不支持托管 BliveChat 进程')
