@@ -65,6 +65,12 @@ test('a provider key must not implicitly target the default DeepSeek URL', async
     await writeFile(path, JSON.stringify(config))
     await assert.rejects(loadConfig(path), /llmUrl/)
   }
+  for (const llmUrl of ['   ', 'not a URL', 7, {}]) {
+    await writeFile(path, JSON.stringify({ llmDialect: 'responses', llmUrl, llmModel: 'test' }))
+    await assert.rejects(loadConfig(path), /^Error: config\.llmUrl /)
+  }
+  await writeFile(path, JSON.stringify({ llmDialect: 'anthropic', llmUrl: 'https://example.org', llmModel: '   ' }))
+  await assert.rejects(loadConfig(path), /config\.llmModel/)
 })
 
 test('loadConfig defaults viewer profiles to off and validates overrides at the disk boundary', async t => {

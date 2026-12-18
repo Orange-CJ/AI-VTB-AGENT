@@ -185,6 +185,7 @@ powershell -NoProfile -File tools/start.ps1
 ```
 
 - Responses 的 `disabled` 在 `gpt-6-luna` 和 `gpt-6.1-terra` 上发送 `none`，在 `gpt-6.2-sol` 和 `gpt-6.3-astra` 上发送 `low`。其他模型在该档使用服务端默认值。其余档位直接传给 `reasoning.effort`。
+- [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) 区分 `xhigh` 和 `max`。`luna` 配置和 [Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) 原样发送 `max`，`hydrogen` 将其映射为 `xhigh`。使用其他模型或中转时，请先确认端点接受的档位。
 - Anthropic 选用支持 `output_config.effort` 的模型。`disabled` 使用 `low` 并沿用模型自身的思考开关，仍可能产生思考。其余档位开启自适应思考，要求模型支持所选档位。默认请求上限为 4096 个输出 token，验收试跑有更小上限时沿用试跑预算。
 - `llmKeyEnv` 只接受 `DEEPSEEK_API_KEY`、`LLM_API_KEY`、`GEMINI_API_KEY`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`。省略时，DeepSeek 和 `generic` 沿用 `DEEPSEEK_API_KEY`。上述两个原生官方地址默认使用各自示例中的变量，其他配置使用 `LLM_API_KEY`。缺少指定密钥时不会尝试其他变量。切换网关时务必同步修改密钥来源，避免转发已有密钥。
 

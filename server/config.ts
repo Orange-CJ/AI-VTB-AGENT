@@ -196,10 +196,17 @@ export async function loadConfig(localPath?: string, portOverride?: number): Pro
   c.cosyChunkTokens ??= configDefaults.cosyChunkTokens
   c.llmUrl ??= configDefaults.llmUrl
   c.llmModel ??= configDefaults.llmModel
+  const parsedLlmUrl = typeof c.llmUrl === 'string' && URL.parse(c.llmUrl)
+  if (!parsedLlmUrl) throw new Error('config.llmUrl invalid')
+  const isLoopback = parsedLlmUrl.hostname === '127.0.0.1' || parsedLlmUrl.hostname === 'localhost'
+  if (parsedLlmUrl.protocol !== 'https:' && !(parsedLlmUrl.protocol === 'http:' && isLoopback))
+    throw new Error('config.llmUrl must use https or loopback http')
+  if (typeof c.llmModel !== 'string' || !c.llmModel.trim() || c.llmModel.length > 128)
+    throw new Error('config.llmModel invalid')
   if (c.llmDialect !== 'deepseek' && c.llmDialect !== 'openai' &&
       c.llmDialect !== 'responses' && c.llmDialect !== 'anthropic')
     throw new Error('config.llmDialect invalid')
-  if ((c.llmDialect === 'responses' || c.llmDialect === 'anthropic') && (!local.llmUrl || !local.llmModel))
+  if ((c.llmDialect === 'responses' || c.llmDialect === 'anthropic') && (local.llmUrl == null || local.llmModel == null))
     throw new Error('native LLM protocols require explicit llmUrl and llmModel')
   if (c.llmProfile !== undefined && (c.llmDialect !== 'openai' ||
       !['generic', 'minimal', 'hydrogen', 'luna'].includes(c.llmProfile)))
@@ -207,7 +214,7 @@ export async function loadConfig(localPath?: string, portOverride?: number): Pro
   if (c.llmKeyEnv !== undefined &&
       !['DEEPSEEK_API_KEY', 'LLM_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY'].includes(c.llmKeyEnv))
     throw new Error('config.llmKeyEnv invalid')
-  if (!local.llmUrl && llmKeyEnv(c) !== 'DEEPSEEK_API_KEY')
+  if (local.llmUrl == null && llmKeyEnv(c) !== 'DEEPSEEK_API_KEY')
     throw new Error('config.llmUrl required to avoid sending a provider key to the default DeepSeek endpoint')
   if (c.danmakuSource !== undefined && c.danmakuSource !== 'web' && c.danmakuSource !== 'blivechat')
     throw new Error('config.danmakuSource invalid')
@@ -241,8 +248,6 @@ export async function loadConfig(localPath?: string, portOverride?: number): Pro
   if (typeof c.cosyPrompt !== 'string' || !c.cosyPrompt.trim())
     throw new Error('config.cosyPrompt invalid')
   for (const key of [
-    'llmUrl',
-    'llmModel',
     'ttsExecutable',
     'ttsModel',
     'ttsSha256',
@@ -288,11 +293,6 @@ export async function loadConfig(localPath?: string, portOverride?: number): Pro
       ids.add(voice.id)
     }
   }
-  const parsedLlmUrl = new URL(c.llmUrl)
-  const isLoopback = parsedLlmUrl.hostname === '127.0.0.1' || parsedLlmUrl.hostname === 'localhost'
-  if (parsedLlmUrl.protocol !== 'https:' && !(parsedLlmUrl.protocol === 'http:' && isLoopback))
-    throw new Error('config.llmUrl must use https or loopback http')
-  if (!c.llmModel.trim() || c.llmModel.length > 128) throw new Error('config.llmModel invalid')
   if (!['stream', 'sentence', 'adaptive'].includes(c.ttsPlaybackMode))
     throw new Error('config.ttsPlaybackMode invalid')
   if (!Number.isFinite(c.ttsBufferMarginMs) || c.ttsBufferMarginMs < 0 || c.ttsBufferMarginMs > 5000)
