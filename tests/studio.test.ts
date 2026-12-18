@@ -16,6 +16,7 @@ import { ModelPanel } from '../web/src/panels/ModelPanel'
 import { QueuePanel } from '../web/src/panels/QueuePanel'
 import { isPluginSnapshot, PluginCard } from '../web/src/panels/PluginsPanel'
 import { pluginViews } from '../web/src/panels/pluginViews'
+import { isVoiceStatus } from '../web/src/panels/pluginViews/VoiceInputView'
 import { RoutingPanel } from '../web/src/panels/RoutingPanel'
 import { ThinkingPanel } from '../web/src/panels/ThinkingPanel'
 import type { PanelContext } from '../web/src/panels/shared'
@@ -161,6 +162,18 @@ test('plugin cards show grants and bounded failure details, with no start action
   }))
   assert.match(wiki, /启用梗百科.*被动匹配.*aria-checked="true".*模型主动查询.*aria-checked="false".*思考档/)
   assert.equal(wiki.match(/role="switch"[^>]*disabled/g)?.length, 3)
+  const voice = { ...data.plugins[0], builtin: true, id: 'voice-input', enabled: false, state: 'stopped' }
+  const voiceData = { ...data, plugins: [voice] }
+  assert.ok(isPluginSnapshot(voiceData))
+  const markup = renderToStaticMarkup(createElement(PluginCard, {
+    plugin: voiceData.plugins[0], locked: false, busy: false, control() {}, select() {},
+  }))
+  assert.match(markup, /启用语音识别.*麦克风与对话/)
+  assert.doesNotMatch(markup, /被动匹配|模型主动查询/)
+  const status = { state: 'ready', devices: [{ index: 0, name: 'mic' }], message: '', preview: '', muted: false }
+  assert.ok(isVoiceStatus(status))
+  for (const bad of [{ state: 'constructor' }, { devices: [null] }, { devices: [{ index: -1, name: 'mic' }] }, { muted: 1 }])
+    assert.equal(isVoiceStatus({ ...status, ...bad }), false)
   const View = pluginViews.get(admin.ui)
   assert.ok(View)
   const props = { plugin: managed.plugins[0], locked: false, callAdmin: async () => assert.fail() }

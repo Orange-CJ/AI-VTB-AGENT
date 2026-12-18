@@ -8,6 +8,7 @@ import { watchOperatorResource, type ReadStatus } from '../state/operatorPolling
 import { StatusPill, StudioButton, StudioCard, StudioSwitch, type TallyTone } from '../ui/primitives'
 import type { PanelContext } from './shared'
 import { pluginViews, type PluginAdminViewProps } from './pluginViews'
+import { VoiceInputView } from './pluginViews/VoiceInputView'
 
 const capabilityLabels: Record<PluginCapability, string> = {
   'stage.read': '读取舞台', 'chat.publish': '提交弹幕',
@@ -42,8 +43,8 @@ export function isPluginSnapshot(data: unknown): data is PluginSnapshot {
     if (!record(p) || typeof p.id !== 'string' || !pluginIdPattern.test(p.id) || ids.has(p.id) ||
         typeof p.enabled !== 'boolean' || !pluginStates.some(s => s === p.state) ||
         !Array.isArray(p.granted) || !p.granted.every(g => pluginCapabilities.includes(g)) ||
-        (p.builtin !== undefined && (p.builtin !== true || p.id !== 'meme-wiki')) ||
-        (p.toolBlock !== undefined && (!p.builtin || typeof p.toolBlock !== 'string' || !Object.hasOwn(toolBlocks, p.toolBlock))) ||
+        (p.builtin !== undefined && (p.builtin !== true || !['meme-wiki', 'voice-input'].includes(p.id))) ||
+        (p.toolBlock !== undefined && (!p.builtin || p.id !== 'meme-wiki' || typeof p.toolBlock !== 'string' || !Object.hasOwn(toolBlocks, p.toolBlock))) ||
         (p.admin !== undefined && (!p.granted.includes('admin.provide') || !isPluginAdminInfo(p.admin))) ||
         !(p.tools === undefined || Array.isArray(p.tools) && p.tools.every(name => typeof name === 'string')) ||
         !(p.context === undefined || record(p.context) && count(p.context.hits) &&
@@ -107,10 +108,12 @@ export function PluginCard({ plugin, locked, busy, control, select, detail, bann
   select: (id: string | null) => void; detail?: boolean; banner?: ReactNode
 }) {
   const { id, enabled, state, granted, events } = plugin
+  const voice = plugin.builtin && id === 'voice-input'
+  const name = voice ? '语音识别' : '梗百科'
   const [label, tone] = labels[state]
   const running = state === 'starting' || state === 'ready' || state === 'retrying'
   return (
-    <StudioCard title={plugin.builtin ? '梗百科 · meme-wiki' : id} className="plugin-card" badge={
+    <StudioCard title={plugin.builtin ? name + ' · ' + id : id} className="plugin-card" badge={
       <StatusPill label={busy ? '处理中' : enabled ? label : '已停用'} tone={busy ? 'info' : enabled ? tone : 'muted'} />
     }>
       {detail ? <StudioButton autoFocus size="xs" variant="ghost" className="self-start" onClick={() => select(null)}>
@@ -119,7 +122,7 @@ export function PluginCard({ plugin, locked, busy, control, select, detail, bann
       {banner}
       {(state === 'failed' || state === 'retrying') && <p className="studio-error">{events[0]?.message}</p>}
       <div className="plugin-actions">
-        <StudioSwitch label={plugin.builtin ? '启用梗百科' : '启用'} checked={enabled} disabled={locked}
+        <StudioSwitch label={plugin.builtin ? '启用' + name : '启用'} checked={enabled} disabled={locked}
           onChange={value => control(id, value ? 'enable' : 'disable')} />
         {enabled && <div className="flex gap-1">
           {running && <StudioButton size="xs" variant="ghost" disabled={locked} onClick={() => control(id, 'stop')}>
@@ -131,10 +134,11 @@ export function PluginCard({ plugin, locked, busy, control, select, detail, bann
           </StudioButton>
         </div>}
       </div>
-      {plugin.builtin && <WikiSwitches plugin={plugin} locked={locked} control={control} />}
+      {voice ? <p className="plugin-help">本地识别，支持按键对话和仅监听。启用插件不会自动打开麦克风。</p>
+        : plugin.builtin && <WikiSwitches plugin={plugin} locked={locked} control={control} />}
       {!detail && <>
         <StudioButton size="sm" onClick={() => select(id)}>
-          {granted.includes('admin.provide') ? '管理明细' : '查看详情'}<ChevronRight size={15} />
+          {voice ? '麦克风与对话' : granted.includes('admin.provide') ? '管理明细' : '查看详情'}<ChevronRight size={15} />
         </StudioButton>
         <PluginLog plugin={plugin} />
       </>}
@@ -258,6 +262,10 @@ export function PluginsPanel({ ctx, active }: { ctx: PanelContext; active: boole
     return <div className="col-span-full flex min-w-0 shrink-0 flex-col gap-3">
       <PluginCard plugin={selected} control={control} locked={locked} busy={busy === selected.id}
         select={setSelectedId} detail banner={banner} />
+      {selected.builtin && selected.id === 'voice-input' && active && notice === null &&
+        (selected.state === 'ready'
+          ? <VoiceInputView key={selected.pid} plugin={selected} locked={locked} callAdmin={callAdmin} />
+          : <p className="plugin-help">启用语音识别并等待插件就绪后，可选择输入设备。需安装本地 Vosk 中文模型。</p>)}
       {View && <View key={selected.id} plugin={selected} locked={locked} callAdmin={callAdmin} />}
       <StudioCard title="接口与运行记录" className="plugin-card">
         <PluginInfo plugin={selected} />
@@ -271,7 +279,7 @@ export function PluginsPanel({ ctx, active }: { ctx: PanelContext; active: boole
       {banner}
       {data && (data.config ? <>
         {data.plugins.some(p => p.builtin) ? <>
-          <p>内置插件默认停用。可先选好功能，再启用梗百科。</p>
+          <p>内置插件默认停用。语音识别需在「麦克风与对话」中单独开启采集。</p>
           <p className="plugin-help">开关自动保存。变更功能会重启运行中的梗百科。停止仅对本次运行生效。</p>
           <details className="plugin-log">
             <summary>使用自定义清单</summary>
