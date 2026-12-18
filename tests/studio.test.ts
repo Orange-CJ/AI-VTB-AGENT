@@ -170,9 +170,11 @@ test('plugin cards show grants and bounded failure details, with no start action
   }))
   assert.match(markup, /启用语音识别.*麦克风与对话/)
   assert.doesNotMatch(markup, /被动匹配|模型主动查询/)
-  const status = { state: 'ready', devices: [{ index: 0, name: 'mic' }], message: '', preview: '', muted: false }
+  const status = { state: 'ready', devices: [{ index: 0, name: 'mic' }], message: '', preview: '', muted: false, senseVoiceError: '' }
   assert.ok(isVoiceStatus(status))
-  for (const bad of [{ state: 'constructor' }, { devices: [null] }, { devices: [{ index: -1, name: 'mic' }] }, { muted: 1 }])
+  assert.ok(isVoiceStatus({ ...status, senseVoiceError: '未安装 SenseVoice' }))
+  for (const bad of [{ state: 'constructor' }, { devices: [null] }, { devices: [{ index: -1, name: 'mic' }] },
+    { muted: 1 }, { senseVoiceError: false }])
     assert.equal(isVoiceStatus({ ...status, ...bad }), false)
   const View = pluginViews.get(admin.ui)
   assert.ok(View)

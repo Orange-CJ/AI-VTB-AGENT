@@ -8,8 +8,11 @@ const states = {
   capturing: '正在采集', finishing: '整理定稿', closing: '正在关闭',
 }
 type Mode = 'talk' | 'listen'
+type Engine = 'sensevoice' | 'vosk'
 type Input = { index: number; name: string }
-type Status = { state: keyof typeof states; message: string; preview: string; muted: boolean; devices: Input[] }
+type Status = {
+  state: keyof typeof states; message: string; preview: string; muted: boolean; devices: Input[]; senseVoiceError: string
+}
 type Outcome = 'ok' | 'failed' | 'ended' | 'stale'
 type Capture = { session: string; mode: Mode; opened: Promise<Outcome>; ending: boolean }
 
@@ -17,6 +20,7 @@ export function isVoiceStatus(data: unknown): data is Status {
   if (!data || typeof data !== 'object') return false
   const value = data as Partial<Status>
   return typeof value.state === 'string' && Object.hasOwn(states, value.state) &&
+    typeof value.senseVoiceError === 'string' &&
     typeof value.message === 'string' && typeof value.preview === 'string' && typeof value.muted === 'boolean' &&
     Array.isArray(value.devices) && value.devices.length <= 64 && value.devices.every(device =>
       device && Number.isSafeInteger(device.index) && device.index >= 0 && typeof device.name === 'string')
@@ -26,11 +30,13 @@ export function VoiceInputView({ locked, callAdmin }: PluginAdminViewProps) {
   const [status, setStatus] = useState<Status>()
   const [selected, setSelected] = useState('')
   const [mode, setMode] = useState<Mode>('talk')
+  const [preferred, setPreferred] = useState<Engine>('sensevoice')
   const [error, setError] = useState('')
   const [holding, setHolding] = useState(false)
   const current = useRef<Capture | null>(null)
   const revision = useRef(0)
   const device = status?.devices.find(d => String(d.index) === selected)
+  const engine = mode === 'listen' || status?.senseVoiceError ? 'vosk' : preferred
   const ready = !locked && !holding && !!device && status?.state === 'ready' && !status.muted
 
   const request = useCallback(async (action: string, payload?: object): Promise<Outcome> => {
@@ -73,13 +79,13 @@ export function VoiceInputView({ locked, callAdmin }: PluginAdminViewProps) {
     setError('')
     setHolding(true)
     const session = crypto.randomUUID()
-    const opened = request('begin', { session, device, mode })
+    const opened = request('begin', { session, device, mode, engine })
     const capture = { session, mode, opened, ending: false }
     current.current = capture
     void opened.then(result => {
       if (result !== 'ok' && current.current === capture) end('cancel')
     })
-  }, [ready, device, mode, request, end])
+  }, [ready, device, mode, engine, request, end])
 
   useEffect(() => {
     let disposed = false
@@ -131,6 +137,12 @@ export function VoiceInputView({ locked, callAdmin }: PluginAdminViewProps) {
       { value: 'listen', label: '仅监听', disabled: frozen },
     ]} />
     {mode === 'talk' ? <>
+      <StudioSelect aria-label="按键识别引擎" value={engine} disabled={frozen || !!status?.senseVoiceError}
+        onChange={event => setPreferred(event.currentTarget.value === 'vosk' ? 'vosk' : 'sensevoice')}>
+        <option value="sensevoice" disabled={!!status?.senseVoiceError}>SenseVoice Small · INT8 + VAD</option>
+        <option value="vosk">Vosk Small · 流式</option>
+      </StudioSelect>
+      {status?.senseVoiceError && <p className="plugin-help">{status.senseVoiceError}</p>}
       <StudioButton variant={holding ? 'danger' : 'primary'} disabled={!ready && !holding}
         className="touch-none select-none" aria-pressed={holding}
         onPointerDown={e => {
@@ -153,7 +165,7 @@ export function VoiceInputView({ locked, callAdmin }: PluginAdminViewProps) {
     </> : <>
       <StudioButton variant={holding ? 'danger' : 'primary'} disabled={!ready && !holding}
         onClick={() => holding ? end('cancel') : begin()}>{holding ? '停止监听' : '开始监听'}</StudioButton>
-      <p className="plugin-help">最近一句定稿保留 15 秒，仅作回复背景，不触发接话。停止监听立即清空。</p>
+      <p className="plugin-help">仅监听使用 Vosk Small。最近一句定稿保留 15 秒，仅作回复背景，不触发接话。停止监听立即清空。</p>
     </>}
     {error && <p role="alert" className="studio-error">{error}</p>}
     {status?.preview && <p className="plugin-help break-words">最近定稿 · {status.preview}</p>}
