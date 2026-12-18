@@ -1,6 +1,7 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import type { MemorySnapshotPayload } from '../contracts/index'
+import { formatSummary } from '../contracts/summary'
 import { Bus } from '../web/src/bus'
 import { TelemetryStore } from '../web/src/state/telemetryStore'
 import { ModelStore, RoutingStore } from '../web/src/state/panelStores'
@@ -738,6 +739,29 @@ const memorySnapshot: MemorySnapshotPayload = {
   profiles: [],
 }
 
+test('MemoryStore edits a full layered summary without clipping or saving an oversized section', t => {
+  const { bus, sent, store } = setupMemory(t)
+  const parts = { facts: '🐋'.repeat(180), plans: '约'.repeat(140), recent: '事' }
+  const summary = formatSummary(parts)
+  store.setActive(true)
+  bus.emit('memory_snapshot', { ...memorySnapshot, summary })
+  store.startEditSummary()
+  assert.deepEqual(store.getSnapshot().summaryDraft, parts)
+  const before = sent.length
+  for (const draft of [{ ...parts, facts: parts.facts + '满' },
+    { ...parts, facts: '甲\n【未完成约定】乙' }, { ...parts, plans: '原约定\n【近期剧情】丙' }]) {
+    store.setSummaryDraft(draft)
+    assert.deepEqual(store.getSnapshot().summaryDraft, draft)
+    store.saveSummaryDraft()
+    assert.equal(sent.length, before)
+  }
+  const edited = { ...parts, recent: '信已寄出' }
+  store.setSummaryDraft(edited)
+  store.saveSummaryDraft()
+  assert.equal(sent.at(-1)?.baseSummary, summary)
+  assert.equal(sent.at(-1)?.summary, formatSummary(edited))
+})
+
 test('MemoryStore fetches on demand, debounces dirty refreshes, clips summary draft, and toggles viewerProfilesEnabled', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { bus, sent, store } = setupMemory(t)
@@ -764,8 +788,10 @@ test('MemoryStore fetches on demand, debounces dirty refreshes, clips summary dr
 
   // Summary draft clips at 200 code points and submits MEMORY_OP
   store.startEditSummary()
+  store.setSummaryDraft('')
+  assert.equal(store.getSnapshot().summaryDraft, '')
   store.setSummaryDraft('猫'.repeat(210))
-  assert.equal(Array.from(store.getSnapshot().summaryDraft).length, 200)
+  assert.equal(store.getSnapshot().summaryDraft, '猫'.repeat(200))
   store.saveSummaryDraft()
   const opFrame = sent.at(-1)!
   assert.equal(opFrame.type, 'MEMORY_OP')

@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react'
 import type { MemoryChatPair, MemoryViewerProfile } from '../../../contracts/index'
+import { legacySummaryLimit, parseSummary, summarySections, validSummary, validSummaryParts } from '../../../contracts/summary'
 import type {
   MemoryPairFilter,
   MemoryProfileSort,
@@ -125,6 +126,9 @@ function formatRemainingDays(expiresAt: number, now: number): { days: number; la
 
 export function MemoryPanel({ store, active = true }: { store: MemoryStore; active?: boolean }) {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  const parts = parseSummary(state.summary)
+  const draft = state.summaryDraft
+  const draftValid = typeof draft === 'string' ? validSummary(draft) : validSummaryParts(draft)
   const { armed, trigger } = useArmedConfirm()
   const [addingTraitUid, setAddingTraitUid] = useState<string | null>(null)
   const [traitInput, setTraitInput] = useState('')
@@ -286,18 +290,25 @@ export function MemoryPanel({ store, active = true }: { store: MemoryStore; acti
           >
             {state.editingSummary ? (
               <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between text-[11px] text-slate-400">
-                  <span>编辑滚动摘要（直接注入下一轮对话）</span>
-                  <span className="font-mono tabular-nums">{state.summaryDraftChars} / 200 字</span>
-                </div>
-                <StudioTextarea
-                  rows={4}
-                  value={state.summaryDraft}
-                  onChange={e => store.setSummaryDraft(e.currentTarget.value)}
-                  placeholder="输入简洁的事实摘要，不超过 200 字…"
-                />
+                {typeof draft !== 'string' ? summarySections.map(({ key, label, limit }) => (
+                  <label key={key} className="text-[11px] text-slate-400">
+                    {label} · {Array.from(draft[key]).length} / {limit} 字
+                    <StudioTextarea
+                      rows={3}
+                      value={draft[key]}
+                      placeholder={key === 'recent' ? '最近的进展和结果' : '每行一条'}
+                      onChange={e => store.setSummaryDraft({ ...draft, [key]: e.currentTarget.value })}
+                    />
+                  </label>
+                )) : (
+                  <label className="text-[11px] text-slate-400">
+                    旧版摘要 · {Array.from(draft).length} / {legacySummaryLimit} 字 · 下次压缩成功后自动分栏
+                    <StudioTextarea rows={4} value={draft} onChange={e => store.setSummaryDraft(e.currentTarget.value)} />
+                  </label>
+                )}
+                {!draftValid && <span className="text-xs text-amber-400">请检查各栏字数，正文不能包含分栏标题。</span>}
                 <div className="flex items-center gap-2">
-                  <StudioButton variant="primary" size="sm" disabled={disabled} onClick={store.saveSummaryDraft}>
+                  <StudioButton variant="primary" size="sm" disabled={disabled || !draftValid} onClick={store.saveSummaryDraft}>
                     <Save className="w-3 h-3" />
                     <span>保存摘要</span>
                   </StudioButton>
@@ -309,7 +320,12 @@ export function MemoryPanel({ store, active = true }: { store: MemoryStore; acti
             ) : (
               <div className="flex flex-col gap-2.5">
                 <div className="rounded-lg bg-studio-well border border-white/[0.07] p-2.5 text-[12px] leading-relaxed text-slate-200 min-h-[56px] whitespace-pre-wrap break-words">
-                  {state.summary || <span className="text-slate-500">当前暂无长期摘要，对话超出短期窗口后会自动滚动压缩。</span>}
+                  {parts ? summarySections.map(({ key, label, limit }) => (
+                    <div key={key} className="mb-2 last:mb-0">
+                      <div className="text-[11px] text-slate-400">{label} · {Array.from(parts[key]).length} / {limit} 字</div>
+                      {parts[key] || '暂无'}
+                    </div>
+                  )) : state.summary || <span className="text-slate-500">当前暂无长期摘要，对话超出短期窗口后会自动分栏压缩。</span>}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <StudioButton size="xs" disabled={!state.connected} onClick={store.startEditSummary}>

@@ -6,21 +6,103 @@ import type { AddressInfo } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import { normalizeChunk, promptCacheRate } from '../contracts/wire'
 import { sumUsage } from '../server/PluginTools'
+import { summaryUpdate, SummaryFormatError } from '../server/Summary'
+import { formatSummary, parseSummary } from '../contracts/summary'
 import { LLMStreamWorker, makeSummarizer } from '../server/LLMStreamWorker'
 import { baseSettings } from './fixtures'
 import { loopback } from './fixtures/http'
 
 test('summary prompts keep local identifiers out of model input without changing the revocation batch', async t => {
-  const send = t.mock.method(LLMStreamWorker.prototype, 'summarize', async () => '已摘要')
+  const send = t.mock.method(LLMStreamWorker.prototype, 'summarize', async () =>
+    JSON.stringify({ removeFacts: [], addFacts: ['旧事实'], facts: ['旧事实'], closePlans: {}, addPlans: {}, recent: '三点' }))
   const signal = new AbortController().signal
   const summarize = makeSummarizer('test', { url: '', model: 'test' }, () => baseSettings, signal)
   const data = { kind: 'sc', nickname: '甲', ask: '几点？', said: '三点。', delivery: 'spoken', ending: 'done' } as const
   const pair = { ...data, id: 'turn', eventId: 'raw', captionChars: 3 }
-  await summarize('旧摘要', [pair], signal)
+  const result = await summarize('旧摘要', [pair], signal)
+  assert.deepEqual(parseSummary(result), { facts: '旧事实', plans: '', recent: '三点' })
   const [messages] = send.mock.calls[0].arguments
   assert.ok(messages)
   assert.deepEqual(JSON.parse(messages.at(-1)!.content), { old: '旧摘要', batch: [data] })
+  await summarize('旧摘要', [pair], signal, true)
+  const [compact] = send.mock.calls[1].arguments
+  assert.ok(compact)
+  assert.match(compact[0].content, /重新压缩/)
+  assert.equal(compact.at(-1)!.content, messages.at(-1)!.content)
   assert.equal(pair.eventId, 'raw')
+})
+
+test('summary updates retain untouched entries and reject invalid replacements atomically', () => {
+  const old = formatSummary({ facts: '猫叫奶糖\n周三赶集', plans: '周日寄信\n给猫喂水', recent: '去买邮票' })
+  const update = summaryUpdate(old, false, [{ ask: '周日寄信的约定已完成。明天收信。', said: '' }])
+  const delta = { removeFacts: [2], addFacts: ['周五赶集'], closePlans: { 1: '周日寄信的约定已完成' },
+    addPlans: { 明天收信: '明天收信' }, recent: '信已寄出' }
+  assert.deepEqual(parseSummary(update.apply(JSON.stringify(delta))), {
+    facts: '猫叫奶糖\n周五赶集', plans: '给猫喂水\n明天收信', recent: '信已寄出',
+  })
+  assert.equal(update.apply(JSON.stringify({ ...delta, removeFacts: ['周三赶集'] })),
+    update.apply(JSON.stringify(delta)))
+  for (const patch of [{ closePlans: [1] }, { closePlans: { 0: '寄信已完成' } }, { removeFacts: [3] }, { recent: '鲸'.repeat(181) },
+    { addFacts: ['甲\n乙'] }, { addPlans: ['【近期剧情】'] }, { recent: null }]) {
+    assert.throws(() => update.apply(JSON.stringify({ ...delta, ...patch })), SummaryFormatError)
+  }
+})
+
+test('reminders and proposals cannot duplicate or retire an outstanding commitment, including during compaction', () => {
+  const first = '攒够钱给甲造玻璃温室'
+  const reminder = '继续攒钱给甲造玻璃温室'
+  const second = '下次给乙两瓶蜂蜜'
+  const old = formatSummary({ facts: '', plans: [first, reminder, second].join('\n'), recent: '' })
+  for (const compact of [false, true]) {
+    const update = summaryUpdate(old, compact, [
+      { ask: '继续攒钱给甲造玻璃温室。', said: '' },
+      { ask: '我还没把蜂蜜交给乙了结这件事。', said: '蜂蜜已签收', delivery: 'spoken' },
+      { ask: '给丙造玻璃温室', said: '' },
+    ])
+    assert.ok(typeof update.input !== 'string')
+    assert.deepEqual(update.input.plans, [{ n: 1, text: first }, { n: 2, text: second }])
+    for (const quote of ['蜂蜜交给乙了', '蜂蜜已签收', '蜂蜜已收到', '']) {
+      const raw = { facts: [], removeFacts: [], addFacts: [], closePlans: { 2: quote }, recent: '',
+        addPlans: { [reminder]: reminder, 给丙造玻璃温室: '给丙造玻璃温室' } }
+      assert.equal(parseSummary(update.apply(JSON.stringify(raw)))?.plans, [first, second, '给丙造玻璃温室'].join('\n'))
+    }
+  }
+})
+
+test('an explicit handover closes only the matching promise, retaining the other until receipt', () => {
+  const old = formatSummary({ facts: '', plans: '给甲造温室\n给乙两瓶蜂蜜', recent: '' })
+  const handover = '温室终于建好交给甲了'
+  const reminder = '上次没带谢礼，下次还得补上'
+  const first = summaryUpdate(old, true, [{ ask: handover, said: '' }, { ask: reminder, said: '' }])
+  const next = first.apply(JSON.stringify({ facts: [], closePlans: { 1: handover, 2: handover },
+    addPlans: { 下次补谢礼: reminder }, recent: handover }))
+  assert.equal(parseSummary(next)?.plans, '给乙两瓶蜂蜜')
+  const receipt = '乙收到两瓶蜂蜜了'
+  const final = summaryUpdate(next, false, [{ ask: receipt, said: '' }])
+  const result = final.apply(JSON.stringify({ removeFacts: [], addFacts: [], closePlans: { 1: receipt }, addPlans: {}, recent: receipt }))
+  assert.equal(parseSummary(result)?.plans, '')
+})
+
+test('receipt for a different item or recipient and ambiguous cancellation cannot close a plan', () => {
+  const plans = '下次带两瓶蜂蜜谢小满\n周日给甲寄包裹\n周日给乙寄包裹'
+  const old = formatSummary({ facts: '', plans, recent: '' })
+  const batch = ['小满收到了果酱', '乙收到包裹了', '包裹取消'].map(ask => ({ ask, said: '' }))
+  const update = summaryUpdate(old, false, batch)
+  const delta = { removeFacts: [], addFacts: [], closePlans: { 1: batch[0].ask, 2: batch[1].ask, 3: batch[2].ask },
+    addPlans: {}, recent: '' }
+  assert.equal(parseSummary(update.apply(JSON.stringify(delta)))?.plans, plans)
+  delta.closePlans[3] = batch[1].ask
+  assert.equal(parseSummary(update.apply(JSON.stringify(delta)))?.plans, plans.split('\n').slice(0, 2).join('\n'))
+})
+
+test('full plan lists require one shortened entry for every unresolved promise on retry', () => {
+  const old = formatSummary({ facts: '周五赶集', plans: '寄信\n' + '长'.repeat(130) + '还书', recent: '' })
+  const retry = summaryUpdate(old, true, [{ ask: '寄信已完成。明天收信。', said: '' }])
+  const delta = { facts: ['周五赶集'], closePlans: { 1: '寄信已完成' }, shortPlans: ['周六还书'],
+    addPlans: { 收信: '明天收信' }, recent: '信寄出了' }
+  assert.equal(parseSummary(retry.apply(JSON.stringify(delta)))?.plans, '周六还书\n收信')
+  assert.throws(() => retry.apply(JSON.stringify({ ...delta, shortPlans: [] })), SummaryFormatError)
+  assert.throws(() => retry.apply(JSON.stringify({ ...delta, shortPlans: ['取消旅行'] })), SummaryFormatError)
 })
 
 test('prompt cache rates use input totals and reject missing, contradictory or partial tool reports', () => {

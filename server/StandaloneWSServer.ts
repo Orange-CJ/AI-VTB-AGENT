@@ -1,4 +1,5 @@
 import { serveStatic } from './static'
+import { validSummary } from '../contracts/summary'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { posix } from 'node:path'
@@ -137,8 +138,7 @@ export function decodeControl(raw: unknown): ClientFrame {
   if (raw.type === 'MEMORY_OP' && typeof raw.op === 'string') {
     const req = raw.requestId
     if (raw.op === 'set_summary' &&
-        typeof raw.baseSummary === 'string' && Array.from(raw.baseSummary).length <= 200 &&
-        typeof raw.summary === 'string' && Array.from(raw.summary).length <= 200)
+        validSummary(raw.baseSummary) && validSummary(raw.summary))
       return { type: 'MEMORY_OP', requestId: req, op: 'set_summary', baseSummary: raw.baseSummary, summary: raw.summary }
     if (
       raw.op === 'clear_summary' ||

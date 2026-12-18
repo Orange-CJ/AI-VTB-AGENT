@@ -5,6 +5,7 @@ import type {
   MemorySnapshotPayload,
   MemoryViewerProfile,
 } from '../../../contracts/index'
+import { emptyParts, formatSummary, legacySummaryLimit, parseSummary, validSummary, validSummaryParts, type SummaryParts } from '../../../contracts/summary'
 import { settingsWrite, trackRequest, type PanelContext } from '../panels/shared'
 import type { AckState } from '../ui/primitives'
 
@@ -35,8 +36,7 @@ export interface MemoryViewSnapshot {
   readonly profileQuery: string
   readonly profileSort: MemoryProfileSort
   readonly editingSummary: boolean
-  readonly summaryDraft: string
-  readonly summaryDraftChars: number
+  readonly summaryDraft: string | SummaryParts
 }
 
 export class MemoryStore {
@@ -81,7 +81,6 @@ export class MemoryStore {
       profileSort: 'recent',
       editingSummary: false,
       summaryDraft: '',
-      summaryDraftChars: 0,
     }
 
     this.unsubs = [
@@ -153,9 +152,6 @@ export class MemoryStore {
           hasUnattributedSummary: e.hasUnattributedSummary,
           pairs: e.pairs,
           profiles: e.profiles,
-          ...(!this.snapshot.editingSummary
-            ? { summaryDraft: e.summary, summaryDraftChars: Array.from(e.summary).length }
-            : {}),
         })
         this.expireProfiles()
       }),
@@ -175,6 +171,7 @@ export class MemoryStore {
           pendingOp: this.pendingOpId !== null,
           toggleProfilesPending: this.pendingToggleId !== null,
           editingSummary,
+          ...(!editingSummary && { summaryDraft: '' }),
           ack: {
             tone: e.ok ? 'ok' : 'err',
             text: `${e.ok ? '已确认' : '已拒绝'} · ${e.message}`,
@@ -254,8 +251,7 @@ export class MemoryStore {
     this.summaryEditSeq++
     this.patch({
       editingSummary: true,
-      summaryDraft: this.snapshot.summary,
-      summaryDraftChars: Array.from(this.snapshot.summary).length,
+      summaryDraft: this.baseSummary ? parseSummary(this.baseSummary) ?? this.baseSummary : { ...emptyParts },
     })
   }
 
@@ -264,21 +260,21 @@ export class MemoryStore {
     this.summaryEditSeq++
     this.patch({
       editingSummary: false,
-      summaryDraft: this.snapshot.summary,
-      summaryDraftChars: Array.from(this.snapshot.summary).length,
+      summaryDraft: '',
     })
   }
 
-  setSummaryDraft = (value: string): void => {
+  setSummaryDraft = (value: string | SummaryParts): void => {
     this.summaryEditSeq++
-    const chars = Array.from(value)
-    const clipped = chars.length > 200 ? chars.slice(0, 200).join('') : value
-    this.patch({ summaryDraft: clipped, summaryDraftChars: Math.min(chars.length, 200) })
+    this.patch({ summaryDraft: typeof value === 'string' ? Array.from(value).slice(0, legacySummaryLimit).join('') : value })
   }
 
   saveSummaryDraft = (): void => {
     const editSeq = this.summaryEditSeq
-    const summary = this.snapshot.summaryDraft.trim()
+    const draft = this.snapshot.summaryDraft
+    if (typeof draft === 'string' ? !validSummary(draft) : !validSummaryParts(draft)) return
+    const summary = typeof draft === 'string' ? draft.trim()
+      : Object.values(draft).some(s => s.trim()) ? formatSummary(draft).trimEnd() : ''
     const id = this.runOp({ op: 'set_summary', baseSummary: this.baseSummary, summary })
     if (id !== null) this.summarySaveReq = { id, editSeq, summary }
   }

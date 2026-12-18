@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { formatSummary } from '../contracts/summary'
 import assert from 'node:assert/strict'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -243,6 +244,11 @@ test('decodeControl validates memory request IDs and trait payloads', () => {
   assert.throws(() => decodeControl({ type: 'MEMORY_READ', requestId: '' }), /invalid requestId/)
   const trait = { type: 'MEMORY_OP', requestId: 'trait', uid: '12345' }
   assert.throws(() => decodeControl({ type: 'MEMORY_OP', requestId: 'x', op: 'set_summary', summary: 'stale' }))
+  const parts = { facts: '🐋'.repeat(180), plans: '约'.repeat(140), recent: '事'.repeat(180) }
+  const summary = formatSummary(parts)
+  const op = { type: 'MEMORY_OP', requestId: 'x', op: 'set_summary', baseSummary: summary, summary }
+  assert.deepEqual(decodeControl(op), op)
+  assert.throws(() => decodeControl({ ...op, summary: formatSummary({ ...parts, plans: parts.plans + '满' }) }))
   const context = new ContextManager(async () => '')
   assert.throws(() => decodeControl({ ...trait, uid: '1'.repeat(129), op: 'delete_profile' }))
   for (const uid of ['1'.repeat(128), 'blivechat-open:' + 'a'.repeat(128), 'plugin:' + 'p'.repeat(48) + ':' + 'v'.repeat(96)]) {

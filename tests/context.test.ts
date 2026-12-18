@@ -4,6 +4,8 @@ import { ContextManager, type PromptSources } from '../server/ContextManager'
 import { normalizeWorld } from '../server/DanmakuClient'
 import { DEFAULT_PERSONA } from '../server/config'
 import { initial } from '../contracts/index'
+import { formatSummary } from '../contracts/summary'
+import { SummaryFormatError } from '../server/Summary'
 import { baseSettings, makeEvent } from './fixtures'
 
 const profilesEnabled = { enabled: true, ttlDays: 30 }
@@ -63,27 +65,92 @@ test('saving the same summary preserves its SC revocation sources', () => {
   assert.equal(cm.exportState().summary, '')
 })
 
-test('clipping at whitespace keeps automatic and restored summary sources on save', async () => {
-  const cm = new ContextManager(async () => long)
+test('automatic summaries are rewritten before clipping, while restored drafts retain their sources', async () => {
+  const cm = new ContextManager(async (_old, _batch, _signal, compact) => compact ? expected : long)
   const expected = '🐋'.repeat(cm.getCounts().summaryLimit - 1)
   const long = expected + '\n后文'
   for (let i = 0; i < initial.contextTurns + initial.summaryBatch; i++) {
     cm.commit({ id: String(i), eventId: 'sc-' + i, ask: '问', said: '答', ending: 'done' })
   }
   await Promise.resolve()
+  await Promise.resolve()
   const restored = new ContextManager(null)
   restored.importState({ schemaVersion: 1, summary: long, summarizedEventIds: ['sc-0'] })
   for (const context of [cm, restored]) {
     const baseSummary = context.getMemorySnapshot().summary
     assert.equal(baseSummary, expected)
-    for (const summary of [baseSummary.trim(), long]) {
-      assert.ok(context.applyMemoryOp({ op: 'set_summary', baseSummary, summary }).ok)
-    }
+    assert.ok(context.applyMemoryOp({ op: 'set_summary', baseSummary, summary: baseSummary.trim() }).ok)
+    assert.equal(context.applyMemoryOp({ op: 'set_summary', baseSummary, summary: long }).ok, false)
     context.revoke(new Set(['unrelated']))
     assert.equal(context.exportState().summary, expected)
     context.revoke(new Set(['sc-0']))
     assert.equal(context.exportState().summary, '')
   }
+})
+
+test('overlong disk sections are repaired independently and invalid writes keep revocation sources', t => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  const parts = { facts: '🐋'.repeat(180), plans: '周日还书', recent: '信已寄出' }
+  const baseSummary = formatSummary(parts)
+  const long = formatSummary({ ...parts, facts: parts.facts + '超' })
+  const cm = new ContextManager(null)
+  cm.importState({ schemaVersion: 1, summary: long, summarizedEventIds: ['event'] })
+  assert.equal(cm.exportState().summary, baseSummary)
+  assert.deepEqual(JSON.parse(String(warn.mock.calls[0].arguments[0])), { type: 'summary.repaired', sections: ['facts'] })
+  for (const summary of [long, formatSummary({ ...parts, plans: '甲\n【近期剧情】乙' })]) {
+    assert.equal(cm.applyMemoryOp({ op: 'set_summary', baseSummary, summary }).ok, false)
+    assert.equal(cm.exportState().summary, baseSummary)
+    assert.deepEqual(cm.exportState().summarizedEventIds, ['event'])
+  }
+  cm.revoke(new Set(['event']))
+  assert.equal(cm.exportState().summary, '')
+})
+
+test('a full summary is recompressed from the original batch without dropping its latest facts', async () => {
+  const old = '旧'.repeat(200)
+  const calls: boolean[] = []
+  const cm = new ContextManager(async (previous, batch, _signal, compact = false) => {
+    calls.push(compact)
+    assert.equal(previous, old)
+    assert.equal(batch.at(-1)?.said, '桥修好了')
+    return compact ? '农场已扩建，桥修好了。' : old + '桥修好了'
+  })
+  cm.importState({ schemaVersion: 1, summary: old, summarizedEventIds: ['farm'] })
+  for (let i = 0; i < initial.contextTurns + initial.summaryBatch; i++) {
+    cm.commit({ id: String(i), eventId: 'evt-' + i, ask: '进展？', said: '桥修好了', ending: 'done' })
+  }
+  await Promise.resolve()
+  assert.equal(cm.getCounts().summarizing, true)
+  assert.equal(cm.exportState().summary, old)
+  await Promise.resolve()
+  assert.deepEqual(calls, [false, true])
+  assert.equal(cm.exportState().summary, '农场已扩建，桥修好了。')
+  assert.equal(cm.getCounts().activeBatchCount, 0)
+  assert.equal(cm.exportState().summarizedEventIds?.length, initial.summaryBatch + 1)
+  cm.revoke(new Set(['evt-0']))
+  assert.equal(cm.exportState().summary, '')
+})
+
+test('layered memory retries bad deltas, survives reload and stays bound to earlier events', async () => {
+  const summary = formatSummary({ facts: '鲸'.repeat(120), plans: '下周寄信', recent: '🐈'.repeat(110) })
+  const cm = new ContextManager(async (old, _, signal, compact) => {
+    assert.equal(old, '旧摘要')
+    assert.equal(signal.aborted, false)
+    if (!compact) throw new SummaryFormatError()
+    return summary
+  })
+  cm.importState({ schemaVersion: 1, summary: '旧摘要', summarizedEventIds: ['before'] })
+  for (let i = 0; i < initial.contextTurns + initial.summaryBatch; i++) {
+    cm.commit({ id: String(i), eventId: 'evt-' + i, ask: '进展？', said: '寄信', ending: 'done' })
+  }
+  await Promise.resolve()
+  await Promise.resolve()
+  const restored = new ContextManager(null)
+  restored.importState(cm.exportState())
+  assert.equal(restored.getMemorySnapshot().summary, summary)
+  assert.equal(restored.applyMemoryOp({ op: 'set_summary', baseSummary: '旧摘要', summary: '' }).ok, false)
+  restored.revoke(new Set(['before']))
+  assert.equal(restored.exportState().summary, '')
 })
 
 test('prompt invalidation follows the stored summary and only evicted traits', () => {
@@ -95,7 +162,7 @@ test('prompt invalidation follows the stored summary and only evicted traits', (
   let sources!: PromptSources
   cm.assemble(makeEvent({ uid: '1' }), [], baseSettings, { trackSources: s => { sources = s } })
   const same = { op: 'set_summary' as const, baseSummary: summary, summary: summary + 'extra' }
-  assert.ok(cm.applyMemoryOp(same).ok)
+  assert.equal(cm.applyMemoryOp(same).ok, false)
   assert.equal(sources.invalidatedBy(same), false)
   for (const text of ['second', 'third', 'third', 'fourth']) {
     const op = add(text)

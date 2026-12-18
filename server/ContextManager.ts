@@ -14,10 +14,23 @@ import type { ChatPair, Prompt } from './types'
 import type { WindowCandidate } from './Window'
 import { DEFAULT_PERSONA } from './config'
 import { blivechatViewerPrefix, normalizeEventId, numericViewerIdPattern, openIdPattern, SummaryAuthError, SummaryUnavailable, viewerKind } from './types'
+import { formatSummary, layeredLimit, legacySummaryLimit, parseSummary, summarySections, validSummary } from '../contracts/summary'
+import { SummaryFormatError } from './Summary'
 const clip = (value: string, n: number) => Array.from(value).slice(0, n).join('')
 const dayMs = 86_400_000
-const maxSummaryChars = 200
-const normalizeSummary = (text: string) => clip(text.trimStart(), maxSummaryChars).trimEnd()
+function restoreSummary(text: string): string {
+  const parts = parseSummary(text.trimStart().replaceAll('\r\n', '\n'))
+  if (!parts) return clip(text.trimStart(), legacySummaryLimit).trimEnd()
+  const repaired: string[] = []
+  for (const { key, limit } of summarySections) {
+    let body = clip(parts[key], limit)
+    for (const { label } of summarySections) body = body.replaceAll('【' + label + '】', '［' + label + '］')
+    if (body !== parts[key]) repaired.push(key)
+    parts[key] = body
+  }
+  if (repaired.length) console.warn(JSON.stringify({ type: 'summary.repaired', sections: repaired }))
+  return formatSummary(parts).trimEnd()
+}
 const maxTraitsPerViewer = 3
 const maxSummaryEventIds = 1024
 const maxSummaryBatchFailures = 3
@@ -129,7 +142,7 @@ export class ContextManager {
   private memoryVersion = 0
   droppedSummaryPairs = 0
   constructor(
-    private readonly summarize: ((old: string, batch: readonly ChatPair[], signal: AbortSignal) => Promise<string>) | null,
+    private readonly summarize: ((old: string, batch: readonly ChatPair[], signal: AbortSignal, compact?: boolean) => Promise<string>) | null,
     private readonly onDirty: (state: PersistedMemory) => void = () => {},
     private readonly viewerProfiles: ViewerProfileOptions = { enabled: false, ttlDays: initial.viewerProfileTtlDays },
     private readonly shutdownSignal?: AbortSignal,
@@ -181,7 +194,7 @@ export class ContextManager {
       activeBatchCount: this.activeBatch?.length ?? 0,
       summaryBatchSize: initial.summaryBatch,
       summaryChars: Array.from(this.summary).length,
-      summaryLimit: maxSummaryChars,
+      summaryLimit: parseSummary(this.summary) ? layeredLimit : legacySummaryLimit,
       summarizing: this.summaryRequest !== null,
       summaryFailures: this.activeBatchFailures,
       droppedSummaryPairs: this.droppedSummaryPairs,
@@ -244,7 +257,10 @@ export class ContextManager {
         if (command.baseSummary !== this.summary) {
           return { ok: false, message: '摘要已变更，旧草稿未保存。请取消编辑后重新核对。' }
         }
-        const next = normalizeSummary(command.summary)
+        if (!validSummary(command.summary) || !validSummary(command.summary.trim())) {
+          return { ok: false, message: '摘要格式错误或超过字数限制，原摘要未修改。' }
+        }
+        const next = command.summary.trim()
         if (next === this.summary) return { ok: true, message: '摘要未变更' }
         this.invalidateInFlightSummary()
         this.summary = next
@@ -470,7 +486,7 @@ export class ContextManager {
       }
     }
     if (typeof data.summary === 'string') {
-      this.summary = normalizeSummary(data.summary)
+      this.summary = restoreSummary(data.summary)
       this.restoreSummaryEventIds(data.summarizedEventIds)
     } else if (Array.isArray(data.summarizedEventIds) && this.summary && !this.hasUnattributedSummary) {
       this.restoreSummaryEventIds(data.summarizedEventIds)
@@ -833,7 +849,21 @@ export class ContextManager {
     let text: string | undefined
     try {
       const forModel = batch.map(pair => ({ ...pair, said: replyForModel(pair) }))
-      const result = normalizeSummary(await this.summarize(this.summary, forModel, request.signal))
+      const old = this.summary
+      let result: string
+      try {
+        result = (await this.summarize(old, forModel, request.signal)).trim()
+        // A layered no-op is valid for idle chatter. A frozen legacy prefix needs a rewrite.
+        if (!validSummary(result) || (!parseSummary(result) && result === old && Array.from(old).length >= 160)) {
+          throw new SummaryFormatError()
+        }
+      } catch (error) {
+        if (!(error instanceof SummaryFormatError)) throw error
+        request.signal.throwIfAborted()
+        this.shutdownSignal?.throwIfAborted()
+        result = (await this.summarize(old, forModel, request.signal, true)).trim()
+        if (!validSummary(result)) throw new Error('summary exceeds character limit')
+      }
       if (!result) throw new Error('empty summary')
       text = result
     } catch (error) {
@@ -875,7 +905,7 @@ export class ContextManager {
       this.summaryRequest = null
       this.notifyChange()
     }
-    if (text !== undefined && !request.signal.aborted) {
+    if (text !== undefined && !request.signal.aborted && !this.shutdownSignal?.aborted) {
       this.activeBatch = null
       this.activeBatchFailures = 0
       this.summary = text
