@@ -188,8 +188,10 @@ export class ToolRound {
 export function sumUsage(first?: Usage, last?: Usage): Usage | undefined {
   if (!first && !last) return
   const usage = { ...last }
-  if (first) for (const key of Object.keys(first) as (keyof Usage)[])
-    usage[key] = (last?.[key] ?? 0) + (first[key] ?? 0)
+  if (first) for (const key of Object.keys(first) as (keyof Usage)[]) {
+    const value = first[key]
+    if (value !== undefined) usage[key] = (last?.[key] ?? 0) + value
+  }
   // A partial cache report cannot describe the whole tool round.
   if (promptCacheRate(first ?? null) === null || promptCacheRate(last ?? null) === null) {
     delete usage.prompt_cache_hit_tokens
