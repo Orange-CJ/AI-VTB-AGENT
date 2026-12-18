@@ -193,11 +193,94 @@ class VoiceInputTest(unittest.TestCase):
     def test_engine_validation_before_opening_input(self):
         v = self.voice
         v.devices, v.state = [self.mic], 'ready'
-        for mode, engine in [('talk', 'unknown'), ('listen', 'sensevoice'), ('talk', 'sensevoice')]:
+        for mode, engine in [('talk', 'unknown'), ('listen', 'unknown'), ('listen', 'sensevoice'), ('talk', 'sensevoice')]:
             result = v.admin('begin', dict(session=self.session, mode=mode, engine=engine, device=self.mic))
             self.assertFalse(result['ok'])
             self.assertTrue(result['error'])
             self.assertIsNone(v.capture_thread)
+        v.sense = MagicMock()
+        with patch.object(self.index.threading, 'Thread') as thread:
+            result = v.admin('begin', dict(session=self.session, mode='listen', engine='sensevoice', device=self.mic))
+            self.assertTrue(result['ok'])
+            self.assertEqual(thread.call_args.kwargs['args'], (self.session, self.mic, 'sensevoice', 'listen'))
+
+    def test_listen_history_expires_per_segment_and_stops_immediately(self):
+        v = self.voice
+        v.session, v.mode, v.state = self.session, 'listen', 'capturing'
+        v.lease, v.expires = 120, 107
+        for i in range(5):
+            v.history.append((103 + i, str(i) * 40))
+        v.refresh_history(100)
+        self.assertEqual(v.context, '1' * 25 + ' ' + '2' * 40 + ' ' + '3' * 40 + ' ' + '4' * 40)
+        v.expire(105)
+        self.assertEqual(v.context, '3' * 40 + ' ' + '4' * 40)
+        v.cancel('stop')
+        self.assertFalse(v.history or v.preview or v.context)
+
+    def test_listen_capture_error_after_decoder_exit_cannot_restore_context(self):
+        v = self.voice
+        v.sd, v.sense = MagicMock(), MagicMock()
+        v.devices, v.state = [self.mic], 'ready'
+        now = time.monotonic()
+        worker = queue.Queue()
+        v.listen = lambda _: worker.put(threading.current_thread())
+
+        def fail(*_):
+            worker.get(timeout=1).join(timeout=1)
+            v.history.extend([(now + 5, '前句'), (now + 10, '后句')])
+            v.expires = now + 10
+            v.context = v.preview = '前句后句'
+            v.segments.append('queued')
+            raise OSError('device disconnected')
+
+        with patch.object(self.index, 'microphones', return_value=[self.mic]), patch.object(v, 'collect', fail), \
+             patch.object(self.index, 'send') as send:
+            with v.lock:
+                v.admin('begin', dict(session=self.session, mode='listen', engine='sensevoice', device=self.mic))
+            v.capture_thread.join(timeout=3)
+            self.assertEqual(v.state, 'ready')
+            self.assertIn('OSError', v.message)
+            self.assertFalse(v.preview or v.history or v.segments or v.context)
+            with patch.object(self.index.time, 'monotonic', return_value=now + 6):
+                v.handle(dict(type='context.request', requestId='check'))
+            self.assertEqual(send.call_args.args[0]['entries'], [])
+
+    def test_listen_merges_by_audio_gap_and_separates_ascii_words(self):
+        v = self.voice
+        v.session, v.mode, v.state = self.session, 'listen', 'capturing'
+        now = time.monotonic()
+        v.lease = now + 10
+        v.sense = MagicMock()
+        v.sense.decode_listening.side_effect = lambda text: text
+        updated = threading.Event()
+        refresh = v.refresh_history
+
+        def notify(t):
+            refresh(t)
+            updated.set()
+
+        v.refresh_history = notify
+        thread = threading.Thread(target=v.listen, args=(self.session,), daemon=True)
+        thread.start()
+        try:
+            stop = 0
+            for gap, text, expected in [(0, '你好', '你好'), (0, '世界', '你好世界'),
+                                        (100, 'hello', '你好世界hello'), (19200, 'world', '你好世界hello world'),
+                                        (19201, '新话题', '新话题')]:
+                start = stop + gap
+                stop = start + 8000
+                with v.listen_ready:
+                    updated.clear()
+                    v.segments.append((v.epoch, start, stop, now, text))
+                    v.listen_ready.notify()
+                self.assertTrue(updated.wait(1))
+                self.assertEqual(v.context, expected)
+        finally:
+            with v.listen_ready:
+                v.cancel('stop')
+                v.listen_ready.notify()
+            thread.join(timeout=1)
+        self.assertFalse(thread.is_alive())
 
     def test_listener_forces_endpoints_across_sliding_buffer(self):
         sv = self.sensevoice
@@ -277,7 +360,7 @@ class VoiceInputTest(unittest.TestCase):
         with patch.object(self.index, 'microphones', return_value=[self.mic]), patch.object(v, 'collect', finish), \
              patch.object(self.index, 'send') as send:
             # WASAPI initializes COM on a dedicated capture thread.
-            thread = threading.Thread(target=v.capture, args=(self.session, self.mic, 'sensevoice'))
+            thread = threading.Thread(target=v.capture, args=(self.session, self.mic, 'sensevoice', 'talk'))
             thread.start()
             thread.join(timeout=2)
             self.assertFalse(thread.is_alive())

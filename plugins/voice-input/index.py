@@ -1,4 +1,5 @@
 """Local, operator-armed speech input. The protocol reader never waits for ASR or audio I/O."""
+from collections import deque
 import ctypes
 import json
 from pathlib import Path
@@ -46,6 +47,10 @@ def transcript(raw):
 class Voice:
     def __init__(self):
         self.lock = threading.Lock()
+        self.listen_ready = threading.Condition(self.lock)
+        self.segments = deque(maxlen=2)  # Two waiting, one decoding.
+        self.history = deque(maxlen=4)
+        self.dropped = 0
         self.state = 'idle'
         self.devices = []
         self.message = ''
@@ -66,7 +71,7 @@ class Voice:
     def prepare_sense(self):
         try:
             if not SENSE_MODEL.is_dir():
-                return None, '未安装 SenseVoice，按键对话使用 Vosk Small。'
+                return None, '未安装 SenseVoice，使用 Vosk Small。'
             from sensevoice import ModelFileError, SenseVoice
             try:
                 return SenseVoice(SENSE_MODEL), ''
@@ -118,7 +123,10 @@ class Voice:
 
     def cancel(self, reason):
         self.context = self.preview = ''
+        self.expires = 0
+        self.history.clear()
         self.session = None
+        self.segments.clear()
         self.message = reason
         self.state = 'closing'
 
@@ -130,6 +138,17 @@ class Voice:
         if thread and thread.is_alive():
             thread.join(timeout=0.5)
 
+    def refresh_history(self, now):
+        while self.history and self.history[0][0] <= now:
+            self.history.popleft()
+        text = ''
+        for _, part in self.history:
+            boundary = text[-1:] + part[:1]
+            if len(boundary) == 2 and boundary.isascii() and boundary.isalnum():
+                text += ' '
+            text += part
+        self.context = self.preview = text[-148:]
+
     def expire(self, now):
         if self.session:
             # The operator stops sending pulses once finish is accepted.
@@ -140,12 +159,16 @@ class Voice:
                 self.cancel('采集已超时，已关闭麦克风并丢弃本段。')
         if now >= self.expires:
             self.context = self.preview = ''
+            self.history.clear()
+        elif self.history and self.history[0][0] <= now:
+            self.refresh_history(now)
 
     def playback(self, active):
         if self.playing == active:
             return
         self.playing = active
         self.epoch += 1
+        self.segments.clear()
         self.muted_until = time.monotonic() + 0.5
         if active and self.session and self.mode == 'talk':
             self.cancel('角色开始播放，本段已取消。')
@@ -169,16 +192,18 @@ class Voice:
                 if self.muted(now):
                     return {'ok': False, 'error': '角色正在播放，请稍后再试。'}
                 engine = payload.get('engine', 'vosk')
-                if engine != 'vosk' and (engine != 'sensevoice' or mode != 'talk'):
+                if engine not in ('vosk', 'sensevoice'):
                     return {'ok': False, 'error': '当前模式不支持该识别引擎。'}
                 if engine == 'sensevoice' and self.sense is None:
                     return {'ok': False, 'error': self.sense_error or 'SenseVoice 不可用。'}
                 self.message = self.context = self.preview = ''
+                self.history.clear()
+                self.dropped = 0
                 self.pending = None
                 self.release = None
                 self.session, self.mode, self.state = session, mode, 'opening'
                 self.started, self.lease = now, now + LEASE
-                self.capture_thread = threading.Thread(target=self.capture, args=(session, device, engine), daemon=True)
+                self.capture_thread = threading.Thread(target=self.capture, args=(session, device, engine, mode), daemon=True)
                 self.capture_thread.start()
             elif self.session != session:
                 return {'ok': False, 'code': 'session_ended', 'error': self.message or '采集会话已结束。'}
@@ -199,7 +224,7 @@ class Voice:
         self.expire(time.monotonic())
         return self.session == session and self.epoch == epoch and self.state == 'finishing'
 
-    def capture(self, session, device, engine):
+    def capture(self, session, device, engine, mode):
         blocks = queue.Queue(maxsize=10)
         overflow = threading.Event()
 
@@ -213,7 +238,7 @@ class Voice:
             except queue.Full:
                 overflow.set()
 
-        uninitialize = None
+        uninitialize = worker = None
         try:
             if sys.platform == 'win32':
                 # WASAPI needs COM on this thread, even when prepare() initialized PortAudio.
@@ -227,6 +252,7 @@ class Voice:
                         self.message = '输入设备列表已变化，请重启语音插件并重新选择麦克风。'
                 return
             decoder = self.vosk.KaldiRecognizer(self.model, RATE) if engine == 'vosk' else None
+            listener = self.sense.listener() if engine == 'sensevoice' and mode == 'listen' else None
             with self.lock:
                 self.expire(time.monotonic())
                 if self.session != session:
@@ -239,7 +265,10 @@ class Voice:
                         return
                     self.state = 'capturing'
                     epoch = self.epoch
-                result = self.collect(session, decoder, blocks, overflow, stream)
+                if listener is not None:
+                    worker = threading.Thread(target=self.listen, args=(session,), daemon=True)
+                    worker.start()
+                result = self.collect(session, decoder, blocks, overflow, stream, listener)
             # Close WASAPI before running the offline model. Playback or cancellation
             # can still invalidate this session while recognition is in progress.
             if result is not None:
@@ -266,14 +295,60 @@ class Voice:
                 if self.session == session:
                     self.message = f'采集或识别失败（{type(error).__name__}），请检查麦克风权限、设备及模型。'
         finally:
+            # Invalidate queued and in-flight audio even if the decoder already exited
+            # or this is Vosk listening without a separate worker. Keep talk previews.
+            if mode == 'listen':
+                with self.listen_ready:
+                    self.cancel(self.message)
+                    self.listen_ready.notify()
             if uninitialize is not None:
                 uninitialize()
+            if worker is not None and worker.is_alive():
+                # Do not reuse the recognizer until the last decode exits.
+                worker.join()
             with self.lock:
                 self.session = self.mode = None
                 self.state = 'ready'
                 self.context = ''
 
-    def collect(self, session, decoder, blocks, overflow, stream) -> str | bytearray | None:
+    def listen(self, session):
+        previous, last_stop = None, 0
+        try:
+            while True:
+                with self.listen_ready:
+                    self.listen_ready.wait_for(lambda: self.session != session or self.segments)
+                    now = time.monotonic()
+                    self.expire(now)
+                    if self.session != session:
+                        return
+                    epoch, start, stop, ended, audio = self.segments.popleft()
+                    expires = ended + CONTEXT_TTL
+                    if epoch != self.epoch or now >= expires:
+                        continue
+                text = self.sense.decode_listening(audio)
+                del audio
+                if not text:
+                    continue
+                with self.lock:
+                    now = time.monotonic()
+                    self.expire(now)
+                    if self.session != session:
+                        return
+                    if epoch != self.epoch or now >= expires:
+                        continue
+                    # Merge by audio timestamps, never by CPU completion time.
+                    if previous != epoch or start - last_stop > 1.2 * RATE:
+                        self.history.clear()
+                    previous, last_stop = epoch, stop
+                    self.history.append((expires, text))
+                    self.refresh_history(now)
+                    self.expires = expires
+        except Exception as error:
+            with self.lock:
+                if self.session == session:
+                    self.cancel(f'监听识别失败（{type(error).__name__}），请检查模型后重新开始。')
+
+    def collect(self, session, decoder, blocks, overflow, stream, listener=None) -> str | bytearray | None:
         parts = []
         pcm = bytearray()
         epoch = self.epoch
@@ -298,6 +373,20 @@ class Voice:
                 if (generation != self.epoch or self.muted(captured)
                         or self.release is not None and captured > self.release):
                     continue
+            if listener is not None:
+                if epoch != generation:
+                    listener.reset()
+                    epoch = generation
+                for segment in listener.feed(audio, captured):
+                    with self.listen_ready:
+                        if self.session != session or epoch != self.epoch:
+                            break
+                        if len(self.segments) == self.segments.maxlen:
+                            self.dropped += 1
+                            self.message = f'监听识别积压，已丢弃 {self.dropped} 个旧片段。'
+                        self.segments.append((epoch, *segment))
+                        self.listen_ready.notify()
+                continue
             if decoder is None:
                 pcm.extend(audio)
                 continue
