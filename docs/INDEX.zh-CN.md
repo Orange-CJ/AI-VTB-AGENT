@@ -6,6 +6,7 @@
 | 配置 Worker、Python、角色、桌面与 OBS | [安装与运行指南](USAGE.zh-CN.md) |
 | 下载语音模型、制作自己的参考音色 | [准备语音权重和参考音色](USAGE.zh-CN.md#准备语音权重和参考音色) |
 | 找到弹幕、回复队列、音频与舞台代码 | [系统架构](../ARCHITECTURE.zh-CN.md) |
+| 配置实验性回复模型 | [Astra 的启用、画面授权与降级](ASTRA.zh-CN.md) |
 | 接入本地插件，维护梗百科 | [插件协议与示例](PLUGIN-HOOKS.zh-CN.md) |
 | 排查断流、音频、延迟与回归测试 | [诊断与回归](DIAGNOSTICS.zh-CN.md) |
 | 了解已支持的能力和环境限制 | [实现范围](../IMPLEMENTATION.zh-CN.md) |
