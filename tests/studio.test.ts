@@ -1,5 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { OperatorDiagnostics } from '../contracts/diagnostics'
@@ -136,6 +143,45 @@ test('operator renders nine panels and isolates operator tools from viewers and 
     createElement(MemoryPanel, { store: memory }),
     createElement(DiagnosticsPanel, { ctx, pin: '', setPin() {} }),
   ]) assert.match(renderToStaticMarkup(panel), /studio-card/)
+})
+
+// Opt in on a desktop with Electron installed. Static markup cannot test reconciliation or portals.
+test('voice navigation preserves listening, stops from the header and cancels push-to-talk', {
+  skip: process.env.VTUBER_TEST_VOICE_UI !== '1',
+}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'vtuber-voice-ui-'))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const vite = createRequire(resolve('web/package.json')).resolve('vite')
+  const { build } = await import(pathToFileURL(vite).href)
+  await build({
+    configFile: false, publicDir: false, envDir: false, logLevel: 'error',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    build: { outDir: dir, emptyOutDir: false, lib: {
+      entry: resolve('tests/fixtures/voiceNavigation.ts'), name: 'VoiceNavigation', formats: ['iife'], fileName: () => 'test.js',
+    } },
+  })
+  await writeFile(join(dir, 'index.html'), '<meta charset="utf-8"><body><script src="./test.js"></script>')
+  const main = join(dir, 'main.cjs')
+  await writeFile(main, `
+    const { app, BrowserWindow } = require('electron')
+    app.setPath('userData', __dirname)
+    app.disableHardwareAcceleration()
+    setTimeout(() => app.exit(2), 15000)
+    app.whenReady().then(async () => {
+      const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, backgroundThrottling: false } })
+      const session = win.webContents.session
+      session.setPermissionRequestHandler((_, __, allow) => allow(false))
+      session.setPermissionCheckHandler(() => false)
+      session.webRequest.onBeforeRequest((req, cb) => cb({ cancel: !req.url.startsWith('file:') }))
+      await win.loadFile('index.html')
+      await win.webContents.executeJavaScript('window.voiceTest()')
+      app.exit(0)
+    }).catch(error => { console.error(error); app.exit(1) })
+  `)
+  const binary = resolve(process.env.ELECTRON_OVERRIDE_DIST_PATH || 'node_modules/electron/dist', 'electron.exe')
+  await promisify(execFile)(binary, [main], {
+    cwd: dir, windowsHide: true, timeout: 20000,
+  })
 })
 
 test('plugin cards show grants and bounded failure details, with no start action while disabled', () => {

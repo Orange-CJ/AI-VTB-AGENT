@@ -49,6 +49,7 @@ export function StatusBar({ store, desktopControl, drawerCollapsed, onToggleDraw
           <StatusPill key={i} {...badge} pulse={i === 0 && badge.tone === 'ok'} />
         )}
       </div>
+      {state.canControl && <div id="studio-listen-status" />}
       {state.canControl && (
         <div className="studio-replies">
           <StatusPill label={`LLM ${llm}`} tone={blocked || failed ? 'err' : !live || live.llm === 'cooldown' || live.cooldownMs ? 'warn' : 'ok'} />

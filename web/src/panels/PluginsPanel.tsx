@@ -291,16 +291,22 @@ export function AstraVisionPanel({ ctx }: { ctx: PanelContext }) {
 export function PluginsPanel({ ctx, active }: { ctx: PanelContext; active: boolean }) {
   const { data, selected, setSelectedId, locked, busy, control, banner, notice } = usePluginControls(ctx, active)
   const callAdmin = usePluginAdmin(ctx, selected)
+  const voice = data?.plugins.find(p => p.builtin && p.id === 'voice-input')
+  const voiceAdmin = usePluginAdmin(ctx, voice)
+  const showVoice = active && notice === null && selected?.id === 'voice-input'
+  // Keep one owner for the microphone lease across tab, list and detail changes.
+  // Only a different plugin process should replace it.
+  const microphone = voice?.state === 'ready' &&
+    <VoiceInputView key={'voice:' + voice.pid} plugin={voice} visible={showVoice} locked={locked} callAdmin={voiceAdmin} />
 
   if (selected) {
     const View = selected.admin?.ui ? pluginViews.get(selected.admin.ui) : undefined
     return <div className="col-span-full flex min-w-0 shrink-0 flex-col gap-3">
       <PluginCard plugin={selected} control={control} locked={locked} busy={busy === selected.id}
         select={setSelectedId} detail banner={banner} />
-      {selected.builtin && selected.id === 'voice-input' && active && notice === null &&
-        (selected.state === 'ready'
-          ? <VoiceInputView key={selected.pid} plugin={selected} locked={locked} callAdmin={callAdmin} />
-          : <p className="plugin-help">启用语音识别并等待插件就绪后，可选择输入设备。需安装本地 Vosk 中文模型。</p>)}
+      {microphone}
+      {showVoice && voice && voice.state !== 'ready' &&
+        <p className="plugin-help">启用语音识别并等待插件就绪后，可选择输入设备。需安装本地 Vosk 中文模型。</p>}
       {selected.builtin && selected.id === 'vision-input' && active && notice === null &&
         (selected.state === 'ready'
           ? <VisionInputView key={selected.pid} locked={locked} callAdmin={callAdmin} />
@@ -312,7 +318,8 @@ export function PluginsPanel({ ctx, active }: { ctx: PanelContext; active: boole
       </StudioCard>
     </div>
   }
-  return <>
+  return <div className="contents">
+    {microphone}
     <StudioCard title="本地插件" icon={<Puzzle />} badge={data?.config &&
       <StatusPill tone="info" label={`${data.plugins.filter(p => p.state === 'ready').length} / ${data.plugins.length} 运行中`} />}>
       {banner}
@@ -334,5 +341,5 @@ export function PluginsPanel({ ctx, active }: { ctx: PanelContext; active: boole
     </StudioCard>
     {data?.plugins.map(plugin => <PluginCard key={plugin.id} plugin={plugin} control={control}
       locked={locked} busy={busy === plugin.id} select={setSelectedId} />)}
-  </>
+  </div>
 }
