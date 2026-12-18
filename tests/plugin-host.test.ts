@@ -594,6 +594,32 @@ test('built-in preferences fail closed and never commit a failed grant change', 
   assert.match(corrupt.status().errors[0], /plugins-builtin.json/)
 })
 
+test('voice playback edges precede finish even with audio_ready queued during a stalled write', async t => {
+  const host = await PluginHost.load(undefined, await tempDir(t), {
+    onChat: () => assert.fail(), getStagePlayback: () => [], isAudioReady: () => true, count() {},
+  })
+  let resume!: () => void
+  const stalled = new Promise<void>(resolve => { resume = resolve })
+  const writes: string[] = []
+  const send = WorkerProcess.prototype.send
+  t.mock.method(WorkerProcess.prototype, 'send', async function (this: WorkerProcess, frame: PluginHostFrame) {
+    writes.push(frame.type === 'voice.playback' ? 'playing=' + frame.active : frame.type)
+    if (writes.length === 2) await stalled
+    await send.call(this, frame)
+  })
+  t.after(async () => { resume(); await host.close() })
+  await host.control('voice-input', 'enable')
+  await until(() => writes.length === 2)
+  const finish = host.adminCall('voice-input', 'finish', {})
+  for (let i = 0; i < 100; i++)
+    host.publishStage({ type: 'playback_start', id: 'test', ts: Date.now(), latencyMs: 0 })
+  host.publishStage({ type: 'speech_end', id: 'test', ts: Date.now() })
+  resume()
+  assert.equal((await finish).status, 'ok')
+  await until(() => writes.includes('chat.audio_ready'))
+  assert.deepEqual(writes, ['hello', 'playing=false', 'playing=true', 'playing=false', 'admin.call', 'chat.audio_ready'])
+})
+
 test('voice worker is opt-in, isolated from wiki grants and never opens input on launch', async t => {
   const runtime = await tempDir(t)
   const id = 'voice-input'

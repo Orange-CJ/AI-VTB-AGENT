@@ -254,6 +254,8 @@ interface PluginRun {
   ready: boolean
   eof: boolean
   audioReadySent: boolean
+  pendingVoicePlayback?: boolean
+  voiceStartPending?: boolean
   stageQueue: PluginStageFrame[]
   replyQueue: PluginHostFrame[]
   writing: boolean
@@ -571,9 +573,8 @@ export class PluginHost {
       }, this.options.restartResetMs ?? 30_000).unref()
       console.error(`plugin.${plugin.id} ready`)
       if (plugin.granted.includes('stage.read')) run.stageQueue.push(this.snapshot())
-      if (plugin.builtinVoice) run.replyQueue.push({
-        type: 'voice.playback', active: this.options.getStagePlayback().some(event => event.type === 'playback_start'),
-      })
+      if (plugin.builtinVoice)
+        run.pendingVoicePlayback = this.options.getStagePlayback().some(event => event.type === 'playback_start')
       if (this.options.isAudioReady()) this.notifyAudioReady(plugin, run)
       void this.flushWrites(plugin, run)
       return
@@ -705,11 +706,10 @@ export class PluginHost {
       const { run } = plugin
       if (run === null || !run.ready) continue
       if (plugin.builtinVoice && event.type !== 'caption') {
-        if (run.replyQueue.length >= maxReplyQueue) this.fail(plugin, run, 'voice playback queue overflow')
-        else {
-          run.replyQueue.push({ type: 'voice.playback', active: event.type === 'playback_start' })
-          void this.flushWrites(plugin, run)
-        }
+        // Preserve a brief start even if playback ends before a blocked write completes.
+        if (run.pendingVoicePlayback) run.voiceStartPending = true
+        run.pendingVoicePlayback = event.type === 'playback_start'
+        void this.flushWrites(plugin, run)
       }
       if (!plugin.granted.includes('stage.read')) continue
       if (run.stageQueue.length === maxStageQueue) {
@@ -739,8 +739,14 @@ export class PluginHost {
     try {
       while (plugin.run === run) {
         // Playback gates must reach the voice worker before a queued push-to-talk release.
-        const gate = plugin.builtinVoice && run.replyQueue[0]?.type === 'voice.playback' ? run.replyQueue.shift() : undefined
-        const frame = gate ?? run.rpc.next() ?? run.stageQueue.shift() ?? run.replyQueue.shift() ?? run.eventQueue.shift()
+        if (run.pendingVoicePlayback !== undefined) {
+          const active = run.voiceStartPending || run.pendingVoicePlayback
+          run.voiceStartPending = false
+          if (active === run.pendingVoicePlayback) run.pendingVoicePlayback = undefined
+          await run.worker.send({ type: 'voice.playback', active })
+          continue
+        }
+        const frame = run.rpc.next() ?? run.stageQueue.shift() ?? run.replyQueue.shift() ?? run.eventQueue.shift()
         if (frame === undefined) break
         await run.worker.send(frame)
       }
