@@ -1,4 +1,5 @@
 """Local, operator-armed speech input. The protocol reader never waits for ASR or audio I/O."""
+import ctypes
 import json
 from pathlib import Path
 import queue
@@ -173,7 +174,14 @@ class Voice:
             except queue.Full:
                 overflow.set()
 
+        uninitialize = None
         try:
+            if sys.platform == 'win32':
+                # WASAPI needs COM on this thread, even when prepare() initialized PortAudio.
+                ole32 = ctypes.OleDLL('ole32')
+                ole32.CoUninitialize.restype = None
+                ole32.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED, raises on failed HRESULT
+                uninitialize = ole32.CoUninitialize
             if device not in microphones(self.sd):
                 with self.lock:
                     if self.session == session:
@@ -196,6 +204,8 @@ class Voice:
             with self.lock:
                 self.message = f'采集或识别失败（{type(error).__name__}），请检查麦克风权限、设备及模型。'
         finally:
+            if uninitialize is not None:
+                uninitialize()
             with self.lock:
                 self.session = self.mode = None
                 self.state = 'ready'
