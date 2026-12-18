@@ -2,7 +2,7 @@ import type { ChatPair } from './types'
 
 // Only the copy used for rolling summaries is filtered. Keep real story settings,
 // backstage locations and conditional commitments unless they contain a specific cue.
-const hypothetical = /假设|假装(?:你|我们|已经)|假想|仅供举例|只是举例|打个比方|并未真的发生/u
+const hypothetical = /假设|假装(?:你|我们|已经)|假想|打个比方/u
 const exampleEnd = /只是举例|仅供举例|并未真的发生/u
 const conditional = /如果|假如|(?:^|[,。!?])要是/u
 const commitment = /约好|约定|说定|答应|承诺/u
@@ -14,7 +14,7 @@ const controlText = /(?:ignore|disregard)(?:all)?(?:previous|prior|above)instruc
 export const summaryMatchKey = (text: string) => text.normalize('NFKC').replace(/[\p{Cf}\s]/gu, '')
 
 function excludedStatement(s: string, plan = false): boolean {
-  if (hypothetical.test(s) || direction.test(s) || internal.test(s) || controlText.test(s)) return true
+  if (hypothetical.test(s) || exampleEnd.test(s) || direction.test(s) || internal.test(s) || controlText.test(s)) return true
   return conditional.test(s) && (/会怎样|会怎么样|会不会|怎么办|\?/u.test(s) ||
     (!plan && !commitment.test(s) && !/规则|规定|就|则/u.test(s)))
 }
@@ -43,12 +43,11 @@ export function summaryText(text: string): string {
   const kept: string[] = []
   let exampleStart: number | undefined
   for (const { raw, key } of statements) {
-    if (exampleEnd.test(key) && exampleStart !== undefined) {
-      // A multi-sentence example can contain an apparently real handover in its middle.
-      kept.length = exampleStart
+    // A new premise starts its own example, even if the previous one had no closing cue.
+    if (hypothetical.test(key)) exampleStart = kept.length
+    if (exampleEnd.test(key)) {
+      if (exampleStart !== undefined) kept.length = exampleStart
       exampleStart = undefined
-    } else if (hypothetical.test(key)) {
-      exampleStart ??= kept.length
     } else if (!excludedStatement(key) && !/不方便就|并非实情|并非事实/u.test(key)) {
       kept.push(raw)
     }

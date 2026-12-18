@@ -61,36 +61,80 @@ function related(plan: string, quote: string) {
   return chars.some((c, i) => i > 0 && quote.includes(chars[i - 1] + c))
 }
 
-// Plans are phrased with the task at the end. A shared name or task alone is ambiguous.
-function identifies(plans: string[], index: number, quote: string) {
-  const chars = Array.from(planKey(plans[index]))
-  const target = chars.slice(-2).join('')
-  if (!target || !quote.includes(target)) return false
-  const context = chars.slice(0, -2).join('')
-  if (chars.length >= 8 && !related(context, quote)) return false
-  return plans.every((other, i) => i === index || !planKey(other).endsWith(target) ||
-    chars.some(c => !other.includes(c) && quote.includes(c)))
+// Keep qualifiers for disambiguation, but don't treat a note or count as the task.
+const quantity = /(?:\d+|[一二两三四五六七八九十百]+)[本件个份瓶张封套箱袋册]/u
+function planTask(plan: string) {
+  const key = summaryMatchKey(planKey(plan))
+  const note = key.match(/\(([^()]*)\)$/u)
+  const main = note ? key.slice(0, note.index) : key
+  const count = main.match(quantity)?.[0]
+  const task = count && main.endsWith(count) ? main.slice(0, -count.length) : main
+  const word = task.match(/[a-zA-Z][a-zA-Z0-9_]*$/u)?.[0]
+  const target = word ?? Array.from(task).slice(-2).join('')
+  return { note: note?.[1], count, word, target, context: task.slice(0, -target.length) }
+}
+
+function identifies(tasks: ReturnType<typeof planTask>[], index: number, quote: string) {
+  const { note, count, word, target, context } = tasks[index]
+  const evidence = summaryMatchKey(quote)
+  const quotedCount = evidence.match(quantity)?.[0]
+  if (!target || (count && quotedCount && quotedCount !== count)) return false
+  if (word) {
+    const tokens = quote.normalize('NFKC').match(/[a-zA-Z0-9_]+/gu)
+    if (!tokens?.some(token => token.toLowerCase() === word.toLowerCase())) return false
+  } else if (!evidence.includes(target)) {
+    // 寄书 → 书已经寄出. Require the action, object and original context together.
+    const [verb, item] = Array.from(target)
+    if (!item || !/[寄送还借买交]/u.test(verb) || !related(context, evidence) ||
+        !evidence.replace(/已经|终于|刚刚|已|刚/gu, '').includes(item + verb)) return false
+  }
+  const recipient = context.match(/给(.)$/u)?.[1]
+  if (recipient && !evidence.includes(recipient)) return false
+  if (Array.from(context).length >= 6 && !related(context, evidence)) return false
+  return tasks.every((peer, i) => {
+    if (i === index || peer.target.toLowerCase() !== target.toLowerCase()) return true
+    if (context !== peer.context) return Array.from(context).some(c => !peer.context.includes(c) && evidence.includes(c))
+    return (!!count && count !== peer.count && quotedCount === count) ||
+      (!!note && note !== peer.note && evidence.includes(note))
+  })
 }
 
 const resolved = /完成|办妥|搞定|还清|两清|收到|签收|交付|交给.{0,8}了|[好完到清妥出掉齐][了啦喽]|[已刚].{0,8}[好完到清妥出掉齐]/u
 const superseded = /取消|作废|改成|改为|不用再|不必再/u
 const uncertain = /没|未|仍欠|还欠|还得|还要|如果|假如|要是|等到|打算|准备|将要|[吗？?]/u
+const deniedChange = /(?:别|不(?:要|会|能|是|想|用|必)|禁止)(?:再|说|去)?(?:取消|作废|改成|改为|不用再|不必再)/u
 const reminder = /还在等|仍在等|继续|还得补|还是.+[？?]|要不要/u
 type PlanSource = Pick<ChatPair, 'ask' | 'said' | 'delivery'>
+
+// Keep the verbatim source check so a positive substring of a denial is never enough.
+function closureEvidence(raw: string, quote: string) {
+  if (!raw.includes(quote)) return
+  const s = summaryMatchKey(raw)
+  if (!superseded.test(quote)) {
+    if (resolved.test(quote) && !uncertain.test(s) && !/明天|下次|将来/u.test(s)) return quote
+    return
+  }
+  if (deniedChange.test(s)) return
+  if (!uncertain.test(s)) return quote
+
+  // In “还没寄，不用再给甲寄书了” only the progress report is negative.
+  // Require the cancellation clause to identify the task independently.
+  const [progress, ...rest] = s.split(',')
+  if (!rest.length || superseded.test(progress) || /(?:没(?:有)?|未)(?:说|提|要求|同意|决定)/u.test(progress)) return
+  if (uncertain.test(progress.replace(/(?:没|未)(?=.)/u, '')) || rest.some(part => uncertain.test(part))) return
+  return quote.split(/[,，]/u).find(clause => superseded.test(clause))
+}
 
 function updatePlans(plans: string[], close: unknown, add: unknown, short: string[] | undefined,
   batch: readonly PlanSource[], legacy: string) {
   const closed = new Set<number>()
+  const tasks = plans.map(planTask)
   for (const [key, quote] of evidenceMap(close)) {
     const n = Number(key)
     if (!/^[1-9]\d*$/u.test(key) || n > plans.length) throw new SummaryFormatError()
-    // Check the source too, so quoting just the positive half of a denial cannot close a plan.
-    if (!identifies(plans, n - 1, quote)) continue
     const supported = batch.some(({ ask }) => ask.split(/[。！!；;\n]/u).some(raw => {
-      if (!raw.includes(quote)) return false
-      const s = summaryMatchKey(raw)
-      return !uncertain.test(s) &&
-        (superseded.test(quote) || (resolved.test(quote) && !/明天|下次|将来/u.test(s)))
+      const evidence = closureEvidence(raw, quote)
+      return evidence && identifies(tasks, n - 1, evidence)
     }))
     if (supported) closed.add(n)
   }
@@ -105,7 +149,7 @@ function updatePlans(plans: string[], close: unknown, add: unknown, short: strin
 
 export function summaryUpdate(old: string, compact: boolean, batch: readonly PlanSource[]) {
   const parts = parseSummary(old)
-  const facts = lines(summaryText(parts?.facts ?? ''))
+  const facts = lines(parts?.facts ?? '').map(summaryText).filter(Boolean)
   const plans = distinctPlans(lines(parts?.plans ?? '').filter(s => !excludedFromSummary(s, 'plans')))
   const legacy = parts ? '' : summaryText(old)
   // Reserve space for new commitments on retry without silently dropping older ones.
