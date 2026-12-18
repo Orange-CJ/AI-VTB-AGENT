@@ -590,8 +590,47 @@ test('built-in preferences fail closed and never commit a failed grant change', 
   const corrupt = await load()
   t.after(() => corrupt.close())
   corrupt.start()
-  assert.deepEqual(corrupt.status().plugins, [])
+  assert.deepEqual(corrupt.status().plugins.map(p => p.id), ['voice-input'])
   assert.match(corrupt.status().errors[0], /plugins-builtin.json/)
+})
+
+test('voice worker is opt-in, isolated from wiki grants and never opens input on launch', async t => {
+  const runtime = await tempDir(t)
+  const id = 'voice-input'
+  const load = async () => {
+    const host = await PluginHost.load(undefined, runtime, {
+      onChat: () => assert.fail(), getStagePlayback: () => [], isAudioReady: () => true, count() {},
+    })
+    t.after(() => host.close())
+    host.start()
+    return host
+  }
+  const host = await load()
+  const voice = () => host.status().plugins.find(p => p.id === id)!
+  assert.equal(voice().builtin, true)
+  assert.equal(voice().enabled, false)
+  assert.equal(voice().pid, null)
+  assert.equal(await host.control(id, 'enableTools'), 'forbidden')
+  assert.equal(await host.control(id, 'enable'), 'ok')
+  await until(() => voice().state === 'ready')
+  assert.deepEqual(await host.references(makeEvent(), new AbortController().signal), [])
+  assert.equal((await host.adminCall(id, 'upsert')).status, 'forbidden')
+  assert.deepEqual(await host.adminCall(id, 'begin', { mode: 'listen' }), {
+    status: 'ok', reply: { ok: false, error: '采集会话无效。' },
+  })
+  await host.control('meme-wiki', 'enableTools')
+  assert.deepEqual(JSON.parse(await readFile(join(runtime, 'plugins-voice.json'), 'utf8')), { enabled: true })
+  await host.close()
+  const restored = await load()
+  await until(() => restored.status().plugins.find(p => p.id === id)?.state === 'ready')
+  assert.equal(restored.status().plugins[0].enabled, false)
+  assert.deepEqual(restored.status().plugins[0].tools, ['lookup', 'example'])
+  await restored.control(id, 'disable')
+  await restored.close()
+  await writeFile(join(runtime, 'plugins-voice.json'), '{"enabled":"false"}')
+  const corrupt = await load()
+  assert.deepEqual(corrupt.status().plugins.map(p => p.id), ['meme-wiki'])
+  assert.match(corrupt.status().errors[0], /plugins-voice.json/)
 })
 
 test('plugin endpoint accepts only authenticated allowlisted actions and returns no executable paths', async t => {

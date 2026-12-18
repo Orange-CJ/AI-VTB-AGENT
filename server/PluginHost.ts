@@ -28,6 +28,7 @@ interface PluginDefinition {
   interpreter: string
   granted: PluginCapability[]
   tools?: PluginTool[]
+  builtinVoice?: true
   builtinTools?: PluginTool[]
   admin?: PluginAdminInfo
 }
@@ -154,6 +155,29 @@ async function parsePluginConfig(
 
 const wikiId = 'meme-wiki'
 const builtinStem = 'plugins-builtin'
+const voiceId = 'voice-input'
+const voiceStem = 'plugins-voice'
+
+async function loadBuiltinVoice(runtime: string, disabled: Set<string>, python: string): Promise<PluginDefinition> {
+  const root = await realpath(fileURLToPath(new URL('..', import.meta.url)))
+  const interpreter = /[\\/]/.test(python) ? resolve(python) : python
+  const [voice] = await parsePluginConfig(root, { plugins: [{
+    manifest: 'plugins/voice-input/plugin.json', interpreter,
+    grant: ['context.provide', 'chat.publish', 'admin.provide'],
+    adminActions: ['status', 'begin', 'pulse', 'finish', 'cancel'],
+  }] }, (_, error) => { throw error })
+  if (voice.id !== voiceId || relative(root, voice.entry) !== ['plugins', voiceId, 'index.py'].join(sep))
+    throw new Error('内置语音识别入口无效')
+  disabled.add(voiceId)
+  try {
+    const state = await readJson(resolve(runtime, voiceStem + '.json'))
+    if (!object(state) || typeof state.enabled !== 'boolean') throw new Error('invalid settings in plugins-voice.json')
+    if (state.enabled) disabled.delete(voiceId)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  return { ...voice, builtinVoice: true }
+}
 
 async function loadBuiltinWiki(runtime: string, disabled: Set<string>): Promise<PluginDefinition> {
   // Pin the entry and permission ceiling in the host. Never discover scripts or read a user launch list here.
@@ -245,7 +269,7 @@ interface PluginPreferences {
   name: string
   errors: string[]
   disabled: Set<string>
-  save: (disabled: string[], granted: PluginCapability[]) => Promise<void>
+  save: (disabled: string[], granted: PluginCapability[], id: string) => Promise<void>
 }
 
 interface PluginHostOptions {
@@ -272,18 +296,27 @@ export class PluginHost {
     const disabled = new Set<string>()
     let definitions: PluginDefinition[] = []
     if (path === undefined) {
-      try {
-        definitions = [await loadBuiltinWiki(runtime, disabled)]
-      } catch (error) {
-        options.count('plugin.config.failed')
-        console.error('plugin.builtin', String(error))
-        errors.push(configError(error))
+      for (const [name, load] of [
+        [wikiId, () => loadBuiltinWiki(runtime, disabled)],
+        [voiceId, () => loadBuiltinVoice(runtime, disabled, options.python ?? 'python')],
+      ] as const) {
+        try {
+          definitions.push(await load())
+        } catch (error) {
+          options.count('plugin.config.failed')
+          console.error('plugin.builtin', name, String(error))
+          errors.push(name + ' · ' + configError(error))
+        }
       }
       return PluginHost.prepare(definitions, runtime, options, {
         name: '内置插件', errors, disabled,
-        save: (ids, granted) => writeJsonAtomic(runtime, builtinStem + '.json', builtinStem, {
-          enabled: !ids.includes(wikiId), context: granted.includes('context.provide'), tools: granted.includes('tool.provide'),
-        }, 'plugin.temp_cleanup'),
+        save: (ids, granted, id) => {
+          const stem = id === voiceId ? voiceStem : builtinStem
+          const enabled = !ids.includes(id)
+          return writeJsonAtomic(runtime, stem + '.json', stem, id === voiceId ? { enabled } : {
+            enabled, context: granted.includes('context.provide'), tools: granted.includes('tool.provide'),
+          }, 'plugin.temp_cleanup')
+        },
       })
     }
     const absolute = resolve(path)
@@ -337,7 +370,7 @@ export class PluginHost {
     definitions: PluginDefinition[], runtime: string, options: PluginHostOptions, preferences: PluginPreferences,
   ) {
     let jobPython: string | undefined
-    if (process.platform === 'win32' && definitions.some(p => !p.builtinTools || !preferences.disabled.has(p.id))) {
+    if (process.platform === 'win32' && definitions.some(p => !(p.builtinTools || p.builtinVoice) || !preferences.disabled.has(p.id))) {
       jobPython = await supervisorPython(options)
       if (!jobPython) {
         preferences.errors.push(supervisorError)
@@ -366,6 +399,7 @@ export class PluginHost {
       plugins: this.plugins.map(p => ({
         id: p.id, enabled: !this.preferences.disabled.has(p.id), granted: p.granted.slice(),
         ...(p.builtinTools ? { builtin: true as const, ...(toolBlock ? { toolBlock } : {}) } : {}),
+        ...(p.builtinVoice ? { builtin: true as const } : {}),
         state: p.run ? (p.run.ready ? 'ready' : p.run.eof ? 'stopped' : 'starting') : p.restart ? 'retrying' : p.failed ? 'failed' : 'stopped',
         ...(p.tools ? { tools: p.tools.map(tool => tool.name) } : {}),
         ...(p.admin ? { admin: { ...(p.admin.ui ? { ui: p.admin.ui } : {}), actions: p.admin.actions.slice() } } : {}),
@@ -421,7 +455,7 @@ export class PluginHost {
     const enable = action === 'enableTools' || action === 'enableContext'
     if (plugin.granted.includes(capability) === enable) return
     const granted: PluginCapability[] = enable ? [...plugin.granted, capability] : plugin.granted.filter(g => g !== capability)
-    await this.preferences.save([...this.preferences.disabled], granted)
+    await this.preferences.save([...this.preferences.disabled], granted, plugin.id)
     plugin.granted = granted
     plugin.tools = granted.includes('tool.provide') ? plugin.builtinTools : undefined
     // Grants travel in hello. Retire the old RPC generation, but never wake a stopped plugin.
@@ -444,7 +478,7 @@ export class PluginHost {
         next.delete(plugin.id)
       } else next.add(plugin.id)
       // Commit first so a failed save leaves both the current run and next startup unchanged.
-      await prefs.save([...next], plugin.granted)
+      await prefs.save([...next], plugin.granted, plugin.id)
       prefs.disabled = next
     }
     if (this.closed || (action === 'start' && plugin.run && !plugin.run.eof)) return
@@ -533,6 +567,9 @@ export class PluginHost {
       }, this.options.restartResetMs ?? 30_000).unref()
       console.error(`plugin.${plugin.id} ready`)
       if (plugin.granted.includes('stage.read')) run.stageQueue.push(this.snapshot())
+      if (plugin.builtinVoice) run.replyQueue.push({
+        type: 'voice.playback', active: this.options.getStagePlayback().some(event => event.type === 'playback_start'),
+      })
       if (this.options.isAudioReady()) this.notifyAudioReady(plugin, run)
       void this.flushWrites(plugin, run)
       return
@@ -613,7 +650,10 @@ export class PluginHost {
     for (const plugin of this.plugins) {
       const { run } = plugin
       if (!run?.ready || !plugin.granted.includes('context.provide')) continue
-      lookups.push(run.rpc.request({ type: 'context.request', text: input.text, tags: input.tags }, signal)
+      // Voice context is a short-lived cache, independent of viewer text.
+      if (plugin.builtinVoice && input.source === 'plugin:' + plugin.id) continue
+      lookups.push(run.rpc.request({ type: 'context.request', text: plugin.builtinVoice ? '' : input.text,
+        tags: plugin.builtinVoice ? [] : input.tags }, signal)
         .then(result => {
           if (result?.type !== 'context.result' || plugin.run !== run) return []
           if (result.entries.length) plugin.context.hits++
@@ -659,7 +699,15 @@ export class PluginHost {
     const frame: PluginStageFrame = { type: 'stage.event', seq: ++this.seq, event }
     for (const plugin of this.plugins) {
       const { run } = plugin
-      if (run === null || !run.ready || !plugin.granted.includes('stage.read')) continue
+      if (run === null || !run.ready) continue
+      if (plugin.builtinVoice && event.type !== 'caption') {
+        if (run.replyQueue.length >= maxReplyQueue) this.fail(plugin, run, 'voice playback queue overflow')
+        else {
+          run.replyQueue.push({ type: 'voice.playback', active: event.type === 'playback_start' })
+          void this.flushWrites(plugin, run)
+        }
+      }
+      if (!plugin.granted.includes('stage.read')) continue
       if (run.stageQueue.length === maxStageQueue) {
         run.stageQueue.length = 0
         run.stageQueue.push(this.snapshot())
@@ -686,7 +734,9 @@ export class PluginHost {
     run.writing = true
     try {
       while (plugin.run === run) {
-        const frame = run.rpc.next() ?? run.stageQueue.shift() ?? run.replyQueue.shift() ?? run.eventQueue.shift()
+        // Playback gates must reach the voice worker before a queued push-to-talk release.
+        const gate = plugin.builtinVoice && run.replyQueue[0]?.type === 'voice.playback' ? run.replyQueue.shift() : undefined
+        const frame = gate ?? run.rpc.next() ?? run.stageQueue.shift() ?? run.replyQueue.shift() ?? run.eventQueue.shift()
         if (frame === undefined) break
         await run.worker.send(frame)
       }

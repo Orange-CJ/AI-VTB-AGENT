@@ -256,7 +256,7 @@ const coordinator: TurnCoordinator = new TurnCoordinator({
         },
 })
 
-// The built-in wiki only sees selected turns. Keep raw input and stage callbacks off the default path.
+// Built-ins never subscribe to raw viewer events.
 const eventPlugins = pluginsConfig === undefined ? null : pluginHost
 window = new Window(
   metrics, coordinator.schedule, coordinator.canTriggerFiller, context.isEventRevoked,
@@ -299,7 +299,7 @@ hub = new StandaloneWSServer({
   dev,
   blivechatAvailable: inputManager.blivechatAvailable,
   blivechatHost: blivechatHost.status,
-  onStageEvent: eventPlugins?.publishStage,
+  onStageEvent: pluginHost?.publishStage,
 })
 coordinator.attach(hub, window)
 
