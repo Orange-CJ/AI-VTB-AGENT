@@ -10,7 +10,8 @@ const states = {
 type Mode = 'talk' | 'listen'
 type Input = { index: number; name: string }
 type Status = { state: keyof typeof states; message: string; preview: string; muted: boolean; devices: Input[] }
-type Capture = { session: string; mode: Mode; opened: Promise<boolean> }
+type Outcome = 'ok' | 'failed' | 'ended' | 'stale'
+type Capture = { session: string; mode: Mode; opened: Promise<Outcome>; ending: boolean }
 
 export function isVoiceStatus(data: unknown): data is Status {
   if (!data || typeof data !== 'object') return false
@@ -32,25 +33,39 @@ export function VoiceInputView({ locked, callAdmin }: PluginAdminViewProps) {
   const device = status?.devices.find(d => String(d.index) === selected)
   const ready = !locked && !holding && !!device && status?.state === 'ready' && !status.muted
 
-  const request = useCallback(async (action: string, payload?: object) => {
+  const request = useCallback(async (action: string, payload?: object): Promise<Outcome> => {
     const version = ++revision.current
     const result = await callAdmin(action, payload)
-    if (version !== revision.current) return false
+    if (version !== revision.current) return 'stale'
     if (!result.ok || !isVoiceStatus(result.data)) {
-      setError(result.ok ? '语音插件返回格式异常。' : result.error)
-      return false
+      const ended = !result.ok && result.code === 'session_ended'
+      const message = result.ok ? '语音插件返回格式异常。' : result.error
+      // A best-effort cancel may find no session after a rejected begin or a failed pulse.
+      setError(previous => ended && action === 'cancel' && previous ? previous : message)
+      return ended ? 'ended' : 'failed'
     }
     setStatus(result.data)
-    return true
+    return 'ok'
   }, [callAdmin])
 
-  const end = useCallback((submit: boolean) => {
+  const end = useCallback((action: 'finish' | 'cancel' | 'refresh') => {
     const capture = current.current
-    if (!capture) return
-    current.current = null
+    if (!capture || capture.ending) return
+    // Keep the slot occupied so polling cannot supersede the release.
+    capture.ending = true
     // A fast release must not overtake begin on a second HTTP connection.
-    void capture.opened.then(ok => request(submit && ok ? 'finish' : 'cancel', { session: capture.session }))
-      .finally(() => setHolding(false))
+    void capture.opened.then(async opened => {
+      if (action !== 'refresh' && opened !== 'ended') {
+        const result = await request(opened === 'ok' ? action : 'cancel', { session: capture.session })
+        if (result !== 'ended') return
+      }
+      // Keep device choices visible and block duplicate releases while refreshing.
+      setStatus(previous => previous && { ...previous, state: 'closing', message: '', preview: '' })
+      await request('status')
+    }).finally(() => {
+      current.current = null
+      setHolding(false)
+    })
   }, [request])
 
   const begin = useCallback(() => {
@@ -59,10 +74,10 @@ export function VoiceInputView({ locked, callAdmin }: PluginAdminViewProps) {
     setHolding(true)
     const session = crypto.randomUUID()
     const opened = request('begin', { session, device, mode })
-    const capture = { session, mode, opened }
+    const capture = { session, mode, opened, ending: false }
     current.current = capture
-    void opened.then(ok => {
-      if (!ok && current.current === capture) end(false)
+    void opened.then(result => {
+      if (result !== 'ok' && current.current === capture) end('cancel')
     })
   }, [ready, device, mode, request, end])
 
@@ -72,15 +87,18 @@ export function VoiceInputView({ locked, callAdmin }: PluginAdminViewProps) {
     async function poll() {
       const capture = current.current
       if (capture) {
-        if (await capture.opened && current.current === capture && !disposed) {
-          const ok = await request('pulse', { session: capture.session })
-          if (!ok && current.current === capture) end(false)
+        if (await capture.opened === 'ok' && current.current === capture && !capture.ending && !disposed) {
+          const result = await request('pulse', { session: capture.session })
+          if (current.current === capture && !capture.ending && !disposed) {
+            if (result === 'ended') end('refresh')
+            else if (result === 'failed') end('cancel')
+          }
         }
       } else await request('status')
       if (!disposed) timer = window.setTimeout(poll, 650)
     }
     void poll()
-    const cancel = () => end(false)
+    const cancel = () => end('cancel')
     const hide = () => { if (document.hidden) cancel() }
     const blur = () => { if (current.current?.mode === 'talk') cancel() }
     window.addEventListener('blur', blur)
@@ -121,25 +139,25 @@ export function VoiceInputView({ locked, callAdmin }: PluginAdminViewProps) {
             begin()
           }
         }}
-        onPointerUp={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) end(true) }}
-        onPointerCancel={() => end(false)} onLostPointerCapture={() => end(false)}
+        onPointerUp={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) end('finish') }}
+        onPointerCancel={() => end('cancel')} onLostPointerCapture={() => end('cancel')}
         onKeyDown={e => {
-          if (e.key === 'Escape') { e.preventDefault(); end(false) }
+          if (e.key === 'Escape') { e.preventDefault(); end('cancel') }
           if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) begin() }
         }}
-        onKeyUp={e => { if (e.code === 'Space') { e.preventDefault(); end(true) } }}
-        onBlur={() => end(false)}>
+        onKeyUp={e => { if (e.code === 'Space') { e.preventDefault(); end('finish') } }}
+        onBlur={() => end('cancel')}>
         {holding ? active ? '松开提交' : '准备中…' : '按住说话'}
       </StudioButton>
       <p className="plugin-help">按住按钮或聚焦后按住空格，显示「正在采集」后说话。松开按普通弹幕提交，Esc 取消，最长 30 秒。</p>
     </> : <>
       <StudioButton variant={holding ? 'danger' : 'primary'} disabled={!ready && !holding}
-        onClick={() => holding ? end(false) : begin()}>{holding ? '停止监听' : '开始监听'}</StudioButton>
+        onClick={() => holding ? end('cancel') : begin()}>{holding ? '停止监听' : '开始监听'}</StudioButton>
       <p className="plugin-help">最近一句定稿保留 15 秒，仅作回复背景，不触发接话。停止监听立即清空。</p>
     </>}
     {error && <p role="alert" className="studio-error">{error}</p>}
     {status?.preview && <p className="plugin-help break-words">最近定稿 · {status.preview}</p>}
-    {status?.message && <p role="status" className={state === 'error' ? 'studio-error' : 'plugin-help'}>{status.message}</p>}
+    {status?.message && status.message !== error && <p role="status" className={state === 'error' ? 'studio-error' : 'plugin-help'}>{status.message}</p>}
     <p className="plugin-help">请使用独立麦克风和耳机。角色播放时忽略输入。离开本页停止采集。原始音频仅本地处理，转写文字可发送给当前回复模型。</p>
   </StudioCard>
 }

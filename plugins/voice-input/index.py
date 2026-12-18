@@ -56,6 +56,7 @@ class Voice:
         self.pending = None
         self.preview = ''
         self.release = None
+        self.capture_thread = None
 
     def prepare(self):
         if not (MODEL / 'am/final.mdl').is_file():
@@ -96,6 +97,14 @@ class Voice:
         self.message = reason
         self.state = 'closing'
 
+    def close(self):
+        with self.lock:
+            if self.session:
+                self.cancel('语音插件已退出。')
+            thread = self.capture_thread
+        if thread and thread.is_alive():
+            thread.join(timeout=0.5)
+
     def expire(self, now):
         if self.session and (now >= self.lease or (self.mode == 'talk' and now - self.started >= MAX_PRESS)):
             self.cancel('采集已超时，已关闭麦克风并丢弃本段。')
@@ -134,9 +143,10 @@ class Voice:
                 self.release = None
                 self.session, self.mode, self.state = session, mode, 'opening'
                 self.started, self.lease = now, now + LEASE
-                threading.Thread(target=self.capture, args=(session, device), daemon=True).start()
+                self.capture_thread = threading.Thread(target=self.capture, args=(session, device), daemon=True)
+                self.capture_thread.start()
             elif self.session != session:
-                return {'ok': False, 'error': self.message or '采集会话已结束。'}
+                return {'ok': False, 'code': 'session_ended', 'error': self.message or '采集会话已结束。'}
             elif action == 'pulse':
                 self.lease = now + LEASE
             elif action == 'finish' and self.mode == 'talk' and self.state == 'capturing':
@@ -165,7 +175,10 @@ class Voice:
 
         try:
             if device not in microphones(self.sd):
-                raise RuntimeError('device changed')
+                with self.lock:
+                    if self.session == session:
+                        self.message = '输入设备列表已变化，请重启语音插件并重新选择麦克风。'
+                return
             decoder = self.vosk.KaldiRecognizer(self.model, RATE)
             with self.lock:
                 self.expire(time.monotonic())
@@ -265,5 +278,8 @@ if __name__ == '__main__':
         sys.exit('invalid voice-input handshake')
     voice = Voice()
     send({'type': 'ready', 'apiVersion': 1})
-    for line in sys.stdin:
-        voice.handle(json.loads(line))
+    try:
+        for line in sys.stdin:
+            voice.handle(json.loads(line))
+    finally:
+        voice.close()

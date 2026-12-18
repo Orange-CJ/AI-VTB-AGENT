@@ -110,7 +110,9 @@ Windows 下，内核用配置的 `python` 启动[监督进程](../workers/plugin
 
 ### 操作员管理接口
 
-操作员可通过 `GET /plugins` 查看运行状态。仅内置梗百科带有 `builtin: true`，被动匹配和主动查询分别对应 `granted` 中的 `context.provide` 和 `tool.provide`。可选的 `toolBlock` 说明本机模型配置为何无法使用工具。向 `POST /plugins` 发送 `{"id":"meme-wiki","action":"enableContext"}` 可设置被动匹配，另支持 `disableContext`、`enableTools`、`disableTools`。对自定义清单项使用这些操作返回 403。
+操作员可通过 `GET /plugins` 查看运行状态。内置梗百科（`meme-wiki`）和语音识别（`voice-input`）都带有 `builtin: true`。
+
+梗百科的被动匹配和主动查询分别对应 `granted` 中的 `context.provide` 和 `tool.provide`。可选的 `toolBlock` 说明本机模型配置为何无法使用工具。向 `POST /plugins` 发送 `{"id":"meme-wiki","action":"enableContext"}` 可设置被动匹配，另支持 `disableContext`、`enableTools`、`disableTools`。这四个操作仅适用于梗百科，对语音识别或自定义清单项使用时返回 403。
 
 在插件声明的 `permissions` 中加入 `admin.provide`，并定义 `manifest.admin`。例如，下面是梗百科声明的相关字段。
 

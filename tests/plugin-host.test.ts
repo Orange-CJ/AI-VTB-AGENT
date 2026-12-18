@@ -644,6 +644,9 @@ test('voice worker is opt-in, isolated from wiki grants and never opens input on
   assert.deepEqual(await host.adminCall(id, 'begin', { mode: 'listen' }), {
     status: 'ok', reply: { ok: false, error: '采集会话无效。' },
   })
+  assert.deepEqual(await host.adminCall(id, 'pulse', { session: '00000000-0000-4000-8000-000000000000' }), {
+    status: 'ok', reply: { ok: false, code: 'session_ended', error: '采集会话已结束。' },
+  })
   await host.control('meme-wiki', 'enableTools')
   assert.deepEqual(JSON.parse(await readFile(join(runtime, 'plugins-voice.json'), 'utf8')), { enabled: true })
   await host.close()
