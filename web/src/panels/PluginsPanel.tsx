@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronRight, Play, Puzzle, RotateCw, Square } from 'lucide-react'
+import { ChevronRight, Monitor, Play, Puzzle, RotateCw, Square } from 'lucide-react'
 import {
   isPluginAdminInfo, pluginCapabilities, pluginIdPattern, pluginStates,
   type PluginAction, type PluginCapability, type PluginSnapshot, type PluginStatus,
@@ -124,7 +124,7 @@ export function PluginCard({ plugin, locked, busy, control, select, detail, bann
       {banner}
       {(state === 'failed' || state === 'retrying') && <p className="studio-error">{events[0]?.message}</p>}
       <div className="plugin-actions">
-        <StudioSwitch label={plugin.builtin ? '启用' + name : '启用'} checked={enabled} disabled={locked}
+        <StudioSwitch label={vision ? '启用窗口采集组件' : plugin.builtin ? '启用' + name : '启用'} checked={enabled} disabled={locked}
           onChange={value => control(id, value ? 'enable' : 'disable')} />
         {enabled && <div className="flex gap-1">
           {running && <StudioButton size="xs" variant="ghost" disabled={locked} onClick={() => control(id, 'stop')}>
@@ -137,7 +137,7 @@ export function PluginCard({ plugin, locked, busy, control, select, detail, bann
         </div>}
       </div>
       {voice ? <p className="plugin-help">本地识别，支持按键对话和仅监听。启用插件不会自动打开麦克风。</p>
-        : vision ? <p className="plugin-help">Qwen3.5-0.8B · GPU 自动避让。启用后需手动选择窗口，停止插件会释放显存。</p>
+        : vision ? <p className="plugin-help">Qwen3.5-0.8B · GPU 自动避让。启用组件不会自动采集。云端看图在「路由 → Astra」单独开启。停止此组件也会停止云端采集。</p>
         : plugin.builtin && <WikiSwitches plugin={plugin} locked={locked} control={control} />}
       {!detail && <>
         <StudioButton size="sm" onClick={() => select(id)}>
@@ -149,7 +149,7 @@ export function PluginCard({ plugin, locked, busy, control, select, detail, bann
   )
 }
 
-export function PluginsPanel({ ctx, active }: { ctx: PanelContext; active: boolean }) {
+function usePluginControls(ctx: PanelContext, active: boolean) {
   const [data, setData] = useState<PluginSnapshot | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [notice, setNotice] = useState<ReadStatus | null>('loading')
@@ -233,7 +233,12 @@ export function PluginsPanel({ ctx, active }: { ctx: PanelContext; active: boole
       aria-label="关闭操作提示" onClick={() => setPostError(undefined)}>关闭</StudioButton>}
   </p> : notice && <p role="status">{notices[notice]}</p>
 
-  const callAdmin = useCallback<PluginAdminViewProps['callAdmin']>(async (action, payload, signal) => {
+  return { data, selected, setSelectedId, locked, busy, control, banner, notice }
+}
+
+function usePluginAdmin(ctx: PanelContext, selected?: PluginStatus) {
+  const selectedId = selected?.id
+  return useCallback<PluginAdminViewProps['callAdmin']>(async (action, payload, signal) => {
     const timeout = AbortSignal.timeout(5000)
     try {
       const response = await fetch('/plugins/admin', {
@@ -259,6 +264,33 @@ export function PluginsPanel({ ctx, active }: { ctx: PanelContext; active: boole
       return { ok: false, error: timeout.aborted ? '请求超时，请先核对操作结果。' : '请求中断，请检查连接并核对操作结果。' }
     }
   }, [ctx.client, selectedId, selected?.pid])
+}
+
+export function AstraVisionPanel({ ctx }: { ctx: PanelContext }) {
+  const { data, locked, control, banner, notice } = usePluginControls(ctx, true)
+  const capture = data?.plugins.find(p => p.builtin && p.id === 'vision-input')
+  const callAdmin = usePluginAdmin(ctx, capture)
+  if (!notice && capture?.state === 'ready')
+    return <VisionInputView key={capture.pid} cloud locked={locked} callAdmin={callAdmin} />
+
+  const canStart = capture && (!capture.enabled || capture.state === 'stopped' || capture.state === 'failed')
+  return <StudioCard title="Astra · 云端看图" icon={<Monitor />}>
+    {banner}
+    {!notice && (!capture ? <p className="plugin-help">当前内核没有加载内置窗口采集组件。</p>
+      : canStart ? <>
+        <p className="plugin-help">与本地识图共用窗口采集组件，无需加载本地模型。
+          {!capture.enabled && '启用状态会保存。'}选择窗口并开启看图后才会采集。</p>
+        {capture.state === 'failed' && <p role="alert" className="studio-error">{capture.events[0]?.message}</p>}
+        <StudioButton disabled={locked} onClick={() => control(capture.id, capture.enabled ? 'start' : 'enable')}>
+          {capture.enabled ? '启动窗口采集组件' : '启用窗口采集组件'}
+        </StudioButton>
+      </> : <p role="status">正在启动窗口采集组件…</p>)}
+  </StudioCard>
+}
+
+export function PluginsPanel({ ctx, active }: { ctx: PanelContext; active: boolean }) {
+  const { data, selected, setSelectedId, locked, busy, control, banner, notice } = usePluginControls(ctx, active)
+  const callAdmin = usePluginAdmin(ctx, selected)
 
   if (selected) {
     const View = selected.admin?.ui ? pluginViews.get(selected.admin.ui) : undefined
@@ -271,8 +303,8 @@ export function PluginsPanel({ ctx, active }: { ctx: PanelContext; active: boole
           : <p className="plugin-help">启用语音识别并等待插件就绪后，可选择输入设备。需安装本地 Vosk 中文模型。</p>)}
       {selected.builtin && selected.id === 'vision-input' && active && notice === null &&
         (selected.state === 'ready'
-          ? <VisionInputView key={selected.pid} plugin={selected} locked={locked} callAdmin={callAdmin} />
-          : <p className="plugin-help">请先启用本地识图，等待插件就绪后再选择游戏窗口。</p>)}
+          ? <VisionInputView key={selected.pid} locked={locked} callAdmin={callAdmin} />
+          : <p className="plugin-help">请先启用并启动窗口采集组件，等待就绪后再选择游戏窗口。</p>)}
       {View && <View key={selected.id} plugin={selected} locked={locked} callAdmin={callAdmin} />}
       <StudioCard title="接口与运行记录" className="plugin-card">
         <PluginInfo plugin={selected} />

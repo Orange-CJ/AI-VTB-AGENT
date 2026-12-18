@@ -28,6 +28,7 @@ function lazyPanel<P extends object>(load: () => Promise<{ default: ComponentTyp
 const LazyMemoryPanel = lazyPanel(async () => ({ default: (await import('../panels/MemoryPanel')).MemoryPanel }))
 const LazyDiagnosticsPanel = lazyPanel(async () => ({ default: (await import('../panels/DiagnosticsPanel')).DiagnosticsPanel }))
 const LazyPluginsPanel = lazyPanel(async () => ({ default: (await import('../panels/PluginsPanel')).PluginsPanel }))
+const LazyAstraVision = lazyPanel(async () => ({ default: (await import('../panels/PluginsPanel')).AstraVisionPanel }))
 
 type TabId = 'viewport' | 'queue' | 'model' | 'routing' | 'calibration' | 'thinking' | 'memory' | 'plugins' | 'diagnostics'
 
@@ -165,7 +166,9 @@ export function ControlCenter({
         {active === 'viewport' && <ViewportPanel store={stores.viewport} ctx={ctx} visible={!collapsed} />}
         {active === 'queue' && operatorTools && <QueuePanel store={stores.telemetry} />}
         {active === 'model' && <ModelPanel store={stores.model} />}
-        {active === 'routing' && <RoutingPanel store={stores.routing} />}
+        {active === 'routing' && <RoutingPanel store={stores.routing}>
+          {operatorTools && !collapsed && <LazyAstraVision ctx={ctx} />}
+        </RoutingPanel>}
         {active === 'calibration' && <CalibrationPanel store={stores.calibration} ctx={ctx} sandbox={sandbox} />}
         {active === 'thinking' && stores.thinking !== null && <ThinkingPanel store={stores.thinking} />}
         {active === 'memory' && stores.memory !== null && (

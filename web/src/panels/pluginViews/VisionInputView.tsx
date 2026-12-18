@@ -20,10 +20,13 @@ function isStatus(data: unknown): data is Status {
     (s.ageMs === null || Number.isSafeInteger(s.ageMs))
 }
 
-export function VisionInputView({ locked, callAdmin }: PluginAdminViewProps) {
+type VisionProps = Pick<PluginAdminViewProps, 'locked' | 'callAdmin'> & { cloud?: boolean }
+
+export function VisionInputView({ locked, callAdmin, cloud = false }: VisionProps) {
   const [windows, setWindows] = useState<WindowChoice[]>([])
   const [selected, setSelected] = useState('')
-  const [backend, setBackend] = useState<Backend>('cpu')
+  const [device, setDevice] = useState<'cpu' | 'gpu'>('cpu')
+  const backend = cloud ? 'astra' : device
   const [allowAstra, setAllowAstra] = useState(false)
   const [status, setStatus] = useState<Status | null>()
   const [pending, setPending] = useState(false)
@@ -40,9 +43,7 @@ export function VisionInputView({ locked, callAdmin }: PluginAdminViewProps) {
       const data = result.ok ? result.data : null
       if (data && typeof data === 'object' && 'session' in data && 'backends' in data &&
           Array.isArray(data.backends) && (data.session === null || isStatus(data.session))) {
-        const enabled = data.backends.includes('astra')
-        setAllowAstra(enabled)
-        if (!enabled) setBackend(current => current === 'astra' ? 'cpu' : current)
+        setAllowAstra(data.backends.includes('astra'))
         setStatus(data.session)
         setReadError('')
       } else {
@@ -77,24 +78,30 @@ export function VisionInputView({ locked, callAdmin }: PluginAdminViewProps) {
   }
 
   const running = !!status?.window
+  const inUse = running && (status.backend === 'astra') !== cloud
   const disabled = locked || pending || status === undefined || status?.stopping
-  return <StudioCard title="窗口与识图" icon={<Monitor />} badge={
+  return <StudioCard title={cloud ? 'Astra · 云端看图' : '窗口与识图'} icon={<Monitor />} badge={
     <StatusPill tone={running ? 'info' : 'muted'} label={status?.stopping ? '正在停止' :
-      running ? status?.paused ? '避让 Cosy 中' : '识图已开启' : '未采集'} />
+      inUse ? '采集中' : running ? status?.paused ? '避让 Cosy 中' : cloud ? '云端看图已开启' : '识图已开启' : '未采集'} />
   }>
-    {running ? <>
+    {inUse ? <p className="plugin-help">{cloud
+      ? '本地识图正在使用窗口。请先在「插件 → 本地识图」停止识图，再开启云端看图。'
+      : 'Astra 正在使用窗口。请先在「路由 → Astra · 云端看图」停止采集，再开启本地识图。'}</p>
+    : running ? <>
       <p className="break-words">{status.backend.toUpperCase()} · {status.window}</p>
-      <StudioButton variant="danger" disabled={disabled} onClick={() => void request('stop')}>停止识图</StudioButton>
-      <p className="plugin-help break-words">{status.backend === 'astra' ? '游戏弹幕按需发送画面给 OpenAI，普通弹幕只发文字。' : status.preview && status.ageMs !== null
+      <StudioButton variant="danger" disabled={disabled} onClick={() => void request('stop')}>
+        {cloud ? '停止云端看图' : '停止识图'}
+      </StudioButton>
+      <p className="plugin-help break-words">{cloud ? '游戏弹幕按需发送画面给 OpenAI，普通弹幕只发文字。' : status.preview && status.ageMs !== null
         ? `画面摘要 · ${status.ageMs} ms 前采集 · ${status.preview}` : '暂无有效摘要'}</p>
-    </> : <>
-      <StudioSelect aria-label="识图设备" value={backend} disabled={disabled}
-        onChange={event => setBackend(event.currentTarget.value as Backend)}>
+    </> : cloud && !allowAstra ? <p className="plugin-help">{status === undefined
+      ? '正在确认采集状态…' : '当前内核未开放云端看图，请核对 Astra 设置并重启内核。'}</p> : <>
+      {!cloud && <StudioSelect aria-label="识图设备" value={device} disabled={disabled}
+        onChange={event => setDevice(event.currentTarget.value === 'gpu' ? 'gpu' : 'cpu')}>
         <option value="cpu">CPU · 384×216 · 每 3 秒一帧</option>
         <option value="gpu">GPU 独显 · 640×360 · 每秒一帧</option>
-        {allowAstra && <option value="astra">Astra · 实验性云端看图</option>}
-      </StudioSelect>
-      <p className="plugin-help">{backend === 'astra'
+      </StudioSelect>}
+      <p className="plugin-help">{cloud
         ? '开始后，判定为游戏相关的弹幕会把所选窗口的 1–2 张画面发给 OpenAI。请避开敏感信息。'
         : backend === 'cpu'
         ? '低优先级，4 线程，摘要最多保留 4 秒。'
@@ -106,11 +113,14 @@ export function VisionInputView({ locked, callAdmin }: PluginAdminViewProps) {
       </StudioSelect>
       <div className="plugin-actions">
         <StudioButton disabled={disabled} onClick={() => void request('windows')}>刷新窗口</StudioButton>
-        <StudioButton variant="primary" disabled={disabled || !selected} onClick={() => void request('begin')}>开始识图</StudioButton>
+        <StudioButton variant="primary" disabled={disabled || !selected} onClick={() => void request('begin')}>
+          {cloud ? '开启云端看图' : '开始识图'}
+        </StudioButton>
       </div>
     </>}
-    {status?.message && <p role="status" className="plugin-help">{status.message}</p>}
+    {status?.message && (status.backend === 'astra') === cloud && <p role="status" className="plugin-help">{status.message}</p>}
     {(error || readError) && <p role="alert" className="studio-error">{error || readError}</p>}
-    <p className="plugin-help">仅采集所选窗口，离开本页后继续运行。最小化时清空缓存。切换设备或窗口前请先停止。CPU 和 GPU 在本机识图，摘要会随对话发给回复模型。</p>
+    {!inUse && <p className="plugin-help">仅采集所选窗口，离开本页后继续运行。最小化时清空缓存。换窗口前请先停止。
+      {cloud ? '已发送的图片无法撤回。' : 'CPU 和 GPU 在本机识图，摘要会随对话发给回复模型。'}</p>}
   </StudioCard>
 }

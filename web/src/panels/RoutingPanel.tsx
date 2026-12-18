@@ -1,9 +1,10 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   AudioLines,
   ExternalLink,
   LogIn,
   MessageSquareHeart,
+  Monitor,
   Play,
   Radio,
   RotateCw,
@@ -144,7 +145,7 @@ function AstraCard({ status, state, store }: { status: AstraStatus; state: Routi
   )
 }
 
-export function RoutingPanel({ store }: { store: RoutingStore }) {
+export function RoutingPanel({ store, children }: { store: RoutingStore; children?: ReactNode }) {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   const badge = hostBadge(state.hostState)
 
@@ -214,6 +215,12 @@ export function RoutingPanel({ store }: { store: RoutingStore }) {
       </StudioCard>
 
       {state.astra && <AstraCard key={state.astra.revision} status={state.astra} state={state} store={store} />}
+      {state.astra && (state.astra.runningModel ? children :
+        <StudioCard title="Astra · 云端看图" icon={<Monitor />}>
+          <p className="plugin-help">{state.astra.enabled
+            ? 'Astra 尚未运行。请检查登录和模型设置，重启内核后再选择窗口。'
+            : '请先启用 Astra，保存并重启内核。选择窗口并开启看图后才会采集画面。'}</p>
+        </StudioCard>)}
 
       <StudioCard title="模型与语音引擎" icon={<AudioLines className="w-3.5 h-3.5" />}>
         <div className="flex flex-col gap-2.5">
