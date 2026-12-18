@@ -98,6 +98,7 @@ export type PluginStageFrame =
 export type PluginHostFrame =
   | PluginStageFrame
   | { type: 'voice.playback'; active: boolean }
+  | { type: 'vision.pause'; active: boolean }
   | { type: 'event.received'; event: PluginEvent }
   | (PluginRequest & { requestId: string })
   | { type: 'hello'; apiVersion: typeof pluginApiVersion; id: string; granted: PluginCapability[]; tools?: string[]; adminActions?: string[] }

@@ -9,6 +9,7 @@ import { StatusPill, StudioButton, StudioCard, StudioSwitch, type TallyTone } fr
 import type { PanelContext } from './shared'
 import { pluginViews, type PluginAdminViewProps } from './pluginViews'
 import { VoiceInputView } from './pluginViews/VoiceInputView'
+import { VisionInputView } from './pluginViews/VisionInputView'
 
 const capabilityLabels: Record<PluginCapability, string> = {
   'stage.read': '读取舞台', 'chat.publish': '提交弹幕',
@@ -43,7 +44,7 @@ export function isPluginSnapshot(data: unknown): data is PluginSnapshot {
     if (!record(p) || typeof p.id !== 'string' || !pluginIdPattern.test(p.id) || ids.has(p.id) ||
         typeof p.enabled !== 'boolean' || !pluginStates.some(s => s === p.state) ||
         !Array.isArray(p.granted) || !p.granted.every(g => pluginCapabilities.includes(g)) ||
-        (p.builtin !== undefined && (p.builtin !== true || !['meme-wiki', 'voice-input'].includes(p.id))) ||
+        (p.builtin !== undefined && (p.builtin !== true || !['meme-wiki', 'voice-input', 'vision-input'].includes(p.id))) ||
         (p.toolBlock !== undefined && (!p.builtin || p.id !== 'meme-wiki' || typeof p.toolBlock !== 'string' || !Object.hasOwn(toolBlocks, p.toolBlock))) ||
         (p.admin !== undefined && (!p.granted.includes('admin.provide') || !isPluginAdminInfo(p.admin))) ||
         !(p.tools === undefined || Array.isArray(p.tools) && p.tools.every(name => typeof name === 'string')) ||
@@ -109,7 +110,8 @@ export function PluginCard({ plugin, locked, busy, control, select, detail, bann
 }) {
   const { id, enabled, state, granted, events } = plugin
   const voice = plugin.builtin && id === 'voice-input'
-  const name = voice ? '语音识别' : '梗百科'
+  const vision = plugin.builtin && id === 'vision-input'
+  const name = voice ? '语音识别' : vision ? '本地识图' : '梗百科'
   const [label, tone] = labels[state]
   const running = state === 'starting' || state === 'ready' || state === 'retrying'
   return (
@@ -135,10 +137,11 @@ export function PluginCard({ plugin, locked, busy, control, select, detail, bann
         </div>}
       </div>
       {voice ? <p className="plugin-help">本地识别，支持按键对话和仅监听。启用插件不会自动打开麦克风。</p>
+        : vision ? <p className="plugin-help">Qwen3.5-0.8B · GPU 自动避让。启用后需手动选择窗口，停止插件会释放显存。</p>
         : plugin.builtin && <WikiSwitches plugin={plugin} locked={locked} control={control} />}
       {!detail && <>
         <StudioButton size="sm" onClick={() => select(id)}>
-          {voice ? '麦克风与对话' : granted.includes('admin.provide') ? '管理明细' : '查看详情'}<ChevronRight size={15} />
+          {voice ? '麦克风与对话' : vision ? '窗口与识图' : granted.includes('admin.provide') ? '管理明细' : '查看详情'}<ChevronRight size={15} />
         </StudioButton>
         <PluginLog plugin={plugin} />
       </>}
@@ -266,6 +269,10 @@ export function PluginsPanel({ ctx, active }: { ctx: PanelContext; active: boole
         (selected.state === 'ready'
           ? <VoiceInputView key={selected.pid} plugin={selected} locked={locked} callAdmin={callAdmin} />
           : <p className="plugin-help">启用语音识别并等待插件就绪后，可选择输入设备。需安装本地 Vosk 中文模型。</p>)}
+      {selected.builtin && selected.id === 'vision-input' && active && notice === null &&
+        (selected.state === 'ready'
+          ? <VisionInputView key={selected.pid} plugin={selected} locked={locked} callAdmin={callAdmin} />
+          : <p className="plugin-help">请先启用本地识图，等待插件就绪后再选择游戏窗口。</p>)}
       {View && <View key={selected.id} plugin={selected} locked={locked} callAdmin={callAdmin} />}
       <StudioCard title="接口与运行记录" className="plugin-card">
         <PluginInfo plugin={selected} />

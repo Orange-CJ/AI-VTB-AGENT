@@ -1,9 +1,12 @@
 import collections
+import http.client
 import importlib.util
 import io
 import json
 import pathlib
 import queue
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -174,6 +177,178 @@ class DeviceDspTest(unittest.TestCase):
         self.assertEqual(events[1]['type'], 'played')
         self.assertEqual(events[1]['index'], 1)
         self.assertAlmostEqual(events[1]['ts'], base_ts + 500 * 1000 / device.RATE, places=4)
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'Win32 window input')
+class VisionInputTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        root = ROOT / 'plugins' / 'vision-input'
+        with patch.dict(sys.modules):
+            for name in ('model', 'windows', 'index'):
+                spec = importlib.util.spec_from_file_location(name, root / (name + '.py'))
+                module = importlib.util.module_from_spec(spec)
+                sys.modules[name] = module
+                spec.loader.exec_module(module)
+            cls.vision = module
+
+    def setUp(self):
+        self.vision.PAUSED.clear()
+        self.addCleanup(self.vision.PAUSED.set)
+        self.session = self.vision.Session((1, 2, 3), 'fixture', 'cpu')
+
+    def test_astra_expiry_and_empty_reads_preserve_scene_but_hidden_window_invalidates(self):
+        v = self.vision
+        worker = v.Vision()
+        worker.session = s = v.Session((1, 2, 3), 'fixture', 'astra')
+        with patch.object(v.windows, 'visible', return_value=True) as visible, \
+             patch.object(v.time, 'monotonic', return_value=1) as clock:
+            s.frames.append((1, 'first'))
+            scene = worker.admin('astraFrames', False)['scene']
+            clock.return_value = 1.75
+            self.assertIsNone(worker.admin('astraFrames', True))
+            self.assertFalse(s.frames)
+            self.assertIsNone(worker.admin('astraFrames', False))
+            s.frames.append((1.75, 'fresh'))
+            self.assertEqual(worker.admin('astraFrames', True), dict(scene=scene, images=['fresh'], age=0))
+            visible.return_value = False
+            self.assertIsNone(worker.admin('astraFrames', False))
+            self.assertFalse(s.frames)
+            self.assertEqual(s.scene, 1)
+
+    def test_astra_pair_bounds_order_and_single_frame_requests(self):
+        v = self.vision
+        worker = v.Vision()
+        worker.session = self.session
+        self.assertIsNone(worker.admin('astraFrames', True))
+        worker.session = s = v.Session((1, 2, 3), 'fixture', 'astra')
+        with patch.object(v.windows, 'visible', return_value=True):
+            for gap, paired in [(.499, False), (.5, True), (1.4, True), (1.401, False)]:
+                with self.subTest(gap=gap), patch.object(v.time, 'monotonic', return_value=gap):
+                    s.frames.clear()
+                    s.frames.extend([(0, 'before'), (gap, 'now')])
+                    expected = ['before', 'now'] if paired else ['now']
+                    self.assertEqual(worker.admin('astraFrames', True)['images'], expected)
+                    self.assertEqual(worker.admin('astraFrames', False)['images'], ['now'])
+
+    def test_cut_during_inference_rejects_late_frame_and_expired_preview(self):
+        s = self.session
+        s.cache = (time.monotonic() - 4, 'old')
+        self.assertEqual(s.snapshot()['preview'], '')
+        image = MagicMock()
+        image.resize.return_value.tobytes.side_effect = [bytes(432), bytes([255]) * 432]
+        engine = MagicMock()
+
+        def slow(*_):
+            with s.lock:
+                s.invalidate()
+            return 'stale'
+
+        engine.describe.side_effect = slow
+        with patch.object(self.vision.windows, 'capture', return_value=image), \
+             patch.object(s.stopped, 'wait', side_effect=lambda _: s.stopped.set() if s.scene == 2 else None):
+            s.sample()
+        s.stopped.clear()
+        self.assertEqual(s.scene, 2)
+        with patch.object(s.stopped, 'wait', side_effect=[False, True]):
+            s.infer(engine, threading.Event())
+        engine.describe.assert_called_once()
+        self.assertIsNone(s.cache)
+
+    def test_invalid_completion_and_oversize_chunked_body_are_retryable(self):
+        m = self.vision.model
+        model = m.Model(0, 'fixture', 1)
+        for payload in (None, {}, {'choices': []}, {'choices': [{'message': {'content': 5}}]}):
+            with patch.object(model, 'request', return_value=payload), self.assertRaises(m.TRANSPORT_ERRORS):
+                model.describe(MagicMock(), lambda: True)
+        with patch.object(m, 'HTTPConnection') as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status, response.length = 200, None
+            response.read.return_value = b'{}' + b' ' * 65535
+            with self.assertRaises(http.client.HTTPException):
+                model.request('/fixture')
+            response.read.assert_called_once_with(65537)
+
+    def test_astra_recompresses_or_skips_large_frames_without_losing_scene(self):
+        v = self.vision
+        s = v.Session((1, 2, 3), 'fixture', 'astra')
+        image = MagicMock()
+        image.resize.return_value.tobytes.return_value = bytes(432)
+        sizes = iter([450001, 450001, 100, 450001, 450001, 450001])
+        image.save.side_effect = lambda buf, *a, **kw: buf.write(bytes(next(sizes)))
+        with patch.object(v.windows, 'capture', side_effect=[image, image]) as capture, \
+             patch.object(s.stopped, 'wait', side_effect=lambda _: s.stopped.set() if capture.call_count == 2 else None):
+            s.sample()
+        self.assertEqual([c.kwargs['quality'] for c in image.save.call_args_list], [83, 70, 55] * 2)
+        self.assertEqual((s.scene, len(s.frames), s.unavailable), (1, 1, False))
+        self.assertIn('过大', s.snapshot()['message'])
+
+    def test_bad_http_and_truncated_json_retry_once_then_stop(self):
+        v = self.vision
+        child, engine = MagicMock(), MagicMock()
+        child.poll.return_value = None
+        engine.describe.side_effect = [http.client.BadStatusLine('partial'), json.JSONDecodeError('cut', '', 0)]
+        self.session.interval = .01
+        with patch.object(v.windows, 'visible', return_value=True), \
+             patch.object(v.windows, 'capture', return_value=MagicMock()), \
+             patch.object(v.model, 'server') as server:
+            server.return_value.__enter__.return_value = (engine, child)
+            self.session.thread.start()
+            self.session.thread.join(2)
+            self.assertEqual(server.call_count, 2)
+            self.assertFalse(self.session.thread.is_alive())
+            self.assertIn('再次断连', self.session.message)
+            self.assertFalse(self.session.sampler.is_alive())
+            self.assertFalse(self.session.inference.is_alive())
+
+    def test_cancelled_start_cannot_publish_model_or_mask_error_on_cleanup(self):
+        m = self.vision.model
+        stopped = self.session.stopped
+        child = MagicMock()
+        child.poll.return_value = None
+        child.wait.side_effect = subprocess.TimeoutExpired('fixture', 3)
+        with patch.object(m.shutil, 'which', return_value='fixture'), \
+             patch.object(m.Path, 'is_file', return_value=True), \
+             patch.object(m.subprocess, 'Popen', side_effect=lambda *a, **kw: stopped.set() or child):
+            with self.assertRaisesRegex(RuntimeError, 'original'):
+                with m.server(stopped, 'cpu') as started:
+                    self.assertIsNone(started)
+                    raise RuntimeError('original')
+        child.kill.assert_called_once()
+
+    def test_window_owner_change_never_reaches_printwindow(self):
+        w = self.vision.windows
+        with patch.object(w, 'owner', return_value=(2, 4)), patch.object(w, 'user') as user:
+            with self.assertRaisesRegex(RuntimeError, '关闭'):
+                w.capture(self.session.target, self.session.size)
+            user.PrintWindow.assert_not_called()
+
+    def test_stop_blocks_reopen_until_capture_returns(self):
+        v = self.vision
+        worker = v.Vision()
+        worker.choices['test'] = (self.session.target, 'fixture')
+        entered, release = threading.Event(), threading.Event()
+        child = MagicMock()
+        child.poll.return_value = None
+
+        def capture(*_):
+            entered.set()
+            release.wait(3)
+
+        with patch.object(v.windows, 'visible', return_value=True), patch.object(v.windows, 'capture', capture), \
+             patch.object(v.model, 'server') as server:
+            server.return_value.__enter__.return_value = (None, child)
+            worker.admin('begin', {'id': 'test'})
+            try:
+                self.assertTrue(entered.wait(1))
+                self.assertTrue(worker.admin('stop', None)['stopping'])
+                with self.assertRaises(ValueError):
+                    worker.admin('begin', {'id': 'test'})
+            finally:
+                release.set()
+                worker.close()
+            self.assertFalse(worker.session.thread.is_alive())
+            self.assertEqual(worker.session.message, '')
 
 
 class VoiceInputTest(unittest.TestCase):

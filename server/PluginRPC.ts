@@ -66,7 +66,7 @@ export class PluginRPC {
     const frame = { ...request, requestId }
     const queue = admin ? this.adminQueue : this.queue
     const started = performance.now()
-    const budget = budgets[frame.type]
+    const budget = frame.type === 'admin.call' && frame.action === 'astraFrames' ? 120 : budgets[frame.type]
     return new Promise(resolve => {
       const cancel = () => {
         // Shutdown drains this promise. A dispatched admin write can still commit after disconnect.

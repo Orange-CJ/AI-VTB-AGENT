@@ -590,7 +590,7 @@ test('built-in preferences fail closed and never commit a failed grant change', 
   const corrupt = await load()
   t.after(() => corrupt.close())
   corrupt.start()
-  assert.deepEqual(corrupt.status().plugins.map(p => p.id), ['voice-input'])
+  assert.deepEqual(corrupt.status().plugins.map(p => p.id), ['voice-input', 'vision-input'])
   assert.match(corrupt.status().errors[0], /plugins-builtin.json/)
 })
 
@@ -619,6 +619,64 @@ test('voice playback edges precede finish even with audio_ready queued during a 
   await until(() => writes.includes('chat.audio_ready'))
   assert.deepEqual(writes, ['hello', 'playing=false', 'playing=true', 'playing=false', 'admin.call', 'chat.audio_ready'])
 })
+
+test('vision worker opts in independently, receives Cosy gates and shares one context slot with voice',
+  { skip: process.platform !== 'win32' }, async t => {
+    const runtime = await tempDir(t)
+    const load = async () => {
+      const host = await PluginHost.load(undefined, runtime, {
+        onChat: () => assert.fail(), getStagePlayback: () => [], isAudioReady: () => false, count() {},
+      })
+      t.after(() => host.close())
+      host.start()
+      return host
+    }
+    const gates: boolean[] = []
+    const send = WorkerProcess.prototype.send
+    t.mock.method(WorkerProcess.prototype, 'send', async function (this: WorkerProcess, frame: PluginHostFrame) {
+      if (frame.type === 'vision.pause') gates.push(frame.active)
+      await send.call(this, frame)
+    })
+    const id = 'vision-input'
+    const host = await load()
+    const vision = host.status().plugins.find(p => p.id === id)!
+    assert.equal(vision.enabled, false)
+    assert.equal(vision.pid, null)
+    assert.deepEqual(vision.granted, ['context.provide', 'admin.provide'])
+    host.pauseVision(false)
+    assert.equal(await host.control(id, 'enable'), 'ok')
+    await until(() => gates.length === 1)
+    host.pauseVision(true)
+    await until(() => gates.length === 2)
+    assert.deepEqual(gates, [false, true])
+    assert.deepEqual(await host.adminCall(id, 'astraFrames', true), { status: 'forbidden' })
+    assert.equal(await host.gameFrames(true, new AbortController().signal), null)
+    const denied = await host.adminCall(id, 'begin', { id: 'fixture', backend: 'astra' })
+    assert.ok(denied.status === 'ok' && !denied.reply.ok && denied.reply.error.includes('Astra'))
+    assert.deepEqual(await host.adminCall(id, 'status'), {
+      status: 'ok', reply: { ok: true, data: { session: null, backends: ['cpu', 'gpu'] } },
+    })
+    await host.close()
+    assert.deepEqual(JSON.parse(await readFile(join(runtime, 'plugins-vision.json'), 'utf8')), { enabled: true })
+    const restored = await load()
+    await until(() => gates.length === 3)
+    assert.equal(gates[2], true)
+    assert.deepEqual(restored.status().plugins.filter(p => p.enabled).map(p => p.id), [id])
+    await restored.control('voice-input', 'enable')
+    await until(() => restored.status().plugins.some(p => p.id === 'voice-input' && p.state === 'ready'))
+    const voice = '🎤'.repeat(160), screen = '画面观察：' + '游'.repeat(64)
+    const replies = [voice, screen]
+    t.mock.method(PluginRPC.prototype, 'request', async (request: unknown) => {
+      assert.deepEqual(request, { type: 'context.request', text: '', tags: [] })
+      return { type: 'context.result', entries: [replies.shift()] }
+    })
+    const refs = await restored.references(makeEvent(), new AbortController().signal)
+    assert.deepEqual(refs, ['🎤'.repeat(90) + '｜' + screen])
+    assert.equal(Array.from(refs![0]).length, 160)
+    await restored.control(id, 'disable')
+    assert.deepEqual(JSON.parse(await readFile(join(runtime, 'plugins-voice.json'), 'utf8')), { enabled: true })
+    assert.deepEqual(JSON.parse(await readFile(join(runtime, 'plugins-vision.json'), 'utf8')), { enabled: false })
+  })
 
 test('voice worker is opt-in, isolated from wiki grants and never opens input on launch', async t => {
   const runtime = await tempDir(t)
@@ -658,7 +716,7 @@ test('voice worker is opt-in, isolated from wiki grants and never opens input on
   await restored.close()
   await writeFile(join(runtime, 'plugins-voice.json'), '{"enabled":"false"}')
   const corrupt = await load()
-  assert.deepEqual(corrupt.status().plugins.map(p => p.id), ['meme-wiki'])
+  assert.deepEqual(corrupt.status().plugins.map(p => p.id), ['meme-wiki', 'vision-input'])
   assert.match(corrupt.status().errors[0], /plugins-voice.json/)
 })
 

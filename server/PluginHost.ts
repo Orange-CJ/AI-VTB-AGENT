@@ -28,7 +28,7 @@ interface PluginDefinition {
   interpreter: string
   granted: PluginCapability[]
   tools?: PluginTool[]
-  builtinVoice?: true
+  builtinInput?: 'voice' | 'vision'
   builtinTools?: PluginTool[]
   admin?: PluginAdminInfo
 }
@@ -155,32 +155,33 @@ async function parsePluginConfig(
 
 const wikiId = 'meme-wiki'
 const builtinStem = 'plugins-builtin'
-const voiceId = 'voice-input'
-const voiceStem = 'plugins-voice'
+const inputStems = new Map([['voice-input', 'plugins-voice'], ['vision-input', 'plugins-vision']])
 const projectRoot = fileURLToPath(new URL('..', import.meta.url))
 
 function pluginPython(python = 'python'): string {
   return /[\\/]/.test(python) ? resolve(projectRoot, python) : python
 }
 
-async function loadBuiltinVoice(runtime: string, disabled: Set<string>, python: string): Promise<PluginDefinition> {
+async function loadBuiltinInput(kind: 'voice' | 'vision', runtime: string, disabled: Set<string>, python: string): Promise<PluginDefinition> {
   const root = await realpath(projectRoot)
-  const [voice] = await parsePluginConfig(root, { plugins: [{
-    manifest: 'plugins/voice-input/plugin.json', interpreter: pluginPython(python),
-    grant: ['context.provide', 'chat.publish', 'admin.provide'],
-    adminActions: ['status', 'begin', 'pulse', 'finish', 'cancel'],
+  const id = kind + '-input'
+  const [input] = await parsePluginConfig(root, { plugins: [{
+    manifest: `plugins/${id}/plugin.json`, interpreter: pluginPython(python),
+    grant: kind === 'voice' ? ['context.provide', 'chat.publish', 'admin.provide'] : ['context.provide', 'admin.provide'],
+    adminActions: kind === 'voice' ? ['status', 'begin', 'pulse', 'finish', 'cancel'] : ['status', 'windows', 'begin', 'stop'],
   }] }, (_, error) => { throw error })
-  if (voice.id !== voiceId || relative(root, voice.entry) !== ['plugins', voiceId, 'index.py'].join(sep))
-    throw new Error('内置语音识别入口无效')
-  disabled.add(voiceId)
+  if (input.id !== id || relative(root, input.entry) !== ['plugins', id, 'index.py'].join(sep))
+    throw new Error(`内置插件 ${id} 入口无效`)
+  disabled.add(id)
+  const file = inputStems.get(id) + '.json'
   try {
-    const state = await readJson(resolve(runtime, voiceStem + '.json'))
-    if (!object(state) || typeof state.enabled !== 'boolean') throw new Error('invalid settings in plugins-voice.json')
-    if (state.enabled) disabled.delete(voiceId)
+    const state = await readJson(resolve(runtime, file))
+    if (!object(state) || typeof state.enabled !== 'boolean') throw new Error(`invalid settings in ${file}`)
+    if (state.enabled) disabled.delete(id)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
-  return { ...voice, builtinVoice: true }
+  return { ...input, builtinInput: kind }
 }
 
 async function loadBuiltinWiki(runtime: string, disabled: Set<string>): Promise<PluginDefinition> {
@@ -255,6 +256,7 @@ interface PluginRun {
   eof: boolean
   audioReadySent: boolean
   pendingVoicePlayback?: boolean
+  pendingVisionPause?: boolean
   voiceStartPending?: boolean
   stageQueue: PluginStageFrame[]
   replyQueue: PluginHostFrame[]
@@ -279,6 +281,7 @@ interface PluginPreferences {
 }
 
 interface PluginHostOptions {
+  astraEnabled?: boolean
   python?: string
   getToolBlock?: () => PluginStatus['toolBlock']
   onChat: (id: string, chat: PluginChat) => 'invalid_chat' | 'replay_read_only' | null
@@ -291,6 +294,8 @@ interface PluginHostOptions {
 }
 
 export class PluginHost {
+  private visionRevision = 0
+  private visionPaused = true
   private readonly plugins: PluginInstance[]
   private started = false
   private closed = false
@@ -304,7 +309,8 @@ export class PluginHost {
     if (path === undefined) {
       for (const [name, load] of [
         [wikiId, () => loadBuiltinWiki(runtime, disabled)],
-        [voiceId, () => loadBuiltinVoice(runtime, disabled, options.python ?? 'python')],
+        ['voice-input', () => loadBuiltinInput('voice', runtime, disabled, options.python ?? 'python')],
+        ['vision-input', () => loadBuiltinInput('vision', runtime, disabled, options.python ?? 'python')],
       ] as const) {
         try {
           definitions.push(await load())
@@ -317,9 +323,9 @@ export class PluginHost {
       return PluginHost.prepare(definitions, runtime, options, {
         name: '内置插件', errors, disabled,
         save: (ids, granted, id) => {
-          const stem = id === voiceId ? voiceStem : builtinStem
+          const stem = inputStems.get(id) ?? builtinStem
           const enabled = !ids.includes(id)
-          return writeJsonAtomic(runtime, stem + '.json', stem, id === voiceId ? { enabled } : {
+          return writeJsonAtomic(runtime, stem + '.json', stem, stem !== builtinStem ? { enabled } : {
             enabled, context: granted.includes('context.provide'), tools: granted.includes('tool.provide'),
           }, 'plugin.temp_cleanup')
         },
@@ -376,7 +382,7 @@ export class PluginHost {
     definitions: PluginDefinition[], runtime: string, options: PluginHostOptions, preferences: PluginPreferences,
   ) {
     let jobPython: string | undefined
-    if (process.platform === 'win32' && definitions.some(p => !(p.builtinTools || p.builtinVoice) || !preferences.disabled.has(p.id))) {
+    if (process.platform === 'win32' && definitions.some(p => !(p.builtinTools || p.builtinInput) || !preferences.disabled.has(p.id))) {
       jobPython = await supervisorPython(options)
       if (!jobPython) {
         preferences.errors.push(supervisorError)
@@ -405,7 +411,7 @@ export class PluginHost {
       plugins: this.plugins.map(p => ({
         id: p.id, enabled: !this.preferences.disabled.has(p.id), granted: p.granted.slice(),
         ...(p.builtinTools ? { builtin: true as const, ...(toolBlock ? { toolBlock } : {}) } : {}),
-        ...(p.builtinVoice ? { builtin: true as const } : {}),
+        ...(p.builtinInput ? { builtin: true as const } : {}),
         state: p.run ? (p.run.ready ? 'ready' : p.run.eof ? 'stopped' : 'starting') : p.restart ? 'retrying' : p.failed ? 'failed' : 'stopped',
         ...(p.tools ? { tools: p.tools.map(tool => tool.name) } : {}),
         ...(p.admin ? { admin: { ...(p.admin.ui ? { ui: p.admin.ui } : {}), actions: p.admin.actions.slice() } } : {}),
@@ -420,6 +426,25 @@ export class PluginHost {
     if (plugin.events.length > 8) plugin.events.pop()
   }
 
+  // Internal read only. Never grant this action to operator RPC or model tools.
+  async gameFrames(pair: boolean, signal: AbortSignal) {
+    const plugin = this.plugins.find(p => p.builtinInput === 'vision')
+    const run = plugin?.run
+    if (!this.options.astraEnabled || this.closed || !plugin || !run?.ready) return null
+    const revision = this.visionRevision
+    const started = performance.now()
+    const result = await run.rpc.request({ type: 'admin.call', action: 'astraFrames', payload: pair }, signal)
+    if (result?.type !== 'admin.result' || !result.ok || !object(result.data)) return null
+    const { images, scene, age } = result.data
+    if (typeof scene !== 'string' || !/^[a-f0-9]{32}-\d+$/.test(scene) ||
+        typeof age !== 'number' || !Number.isSafeInteger(age) || age < 0 ||
+        !Array.isArray(images) || !images.length || images.length > (pair ? 2 : 1) ||
+        images.some(s => typeof s !== 'string' || s.length > 600000 || !/^\/9j\/[A-Za-z0-9+/]+=*$/.test(s))) return null
+    const valid = () => !this.closed && !signal.aborted && plugin.run === run && run.ready &&
+      revision === this.visionRevision && performance.now() - started + age < 750
+    return valid() ? { images, scene, valid } : null
+  }
+
   async adminCall(id: string, action: string, payload?: unknown, signal?: AbortSignal): Promise<AdminCallResult> {
     if (this.closed) return { status: 'closed' }
     const plugin = this.plugins.find(p => p.id === id)
@@ -427,11 +452,20 @@ export class PluginHost {
     if (!plugin.admin?.actions.includes(action)) return { status: 'forbidden' }
     const { run } = plugin
     if (!run?.ready || this.pending?.id === id) return { status: 'not_ready' }
+    if (plugin.builtinInput === 'vision' && (action === 'begin' || action === 'stop')) {
+      if (action === 'begin' && object(payload) && payload.backend === 'astra' && !this.options.astraEnabled)
+        return { status: 'ok', reply: { ok: false, error: '请先启用实验性 Astra 并配置模型和独立登录目录。' } }
+      this.visionRevision++
+    }
     const result = await run.rpc.request({ type: 'admin.call', action, payload }, signal)
     if (this.closed) return { status: 'closed' }
     if (result?.type === 'admin.busy') return { status: 'busy' }
     if (result?.type !== 'admin.result' || plugin.run !== run || !run.ready) return { status: 'timeout' }
     const { type, ...reply } = result
+    if (plugin.builtinInput === 'vision' && action === 'status' && reply.ok) {
+      const backends = this.options.astraEnabled ? ['cpu', 'gpu', 'astra'] : ['cpu', 'gpu']
+      return { status: 'ok', reply: { ok: true, data: { session: reply.data, backends } } }
+    }
     return { status: 'ok', reply }
   }
 
@@ -516,7 +550,8 @@ export class PluginHost {
       raw => this.receive(plugin, run, raw),
       reason => this.fail(plugin, run, reason),
       { VTUBER_PLUGIN_DATA_DIR: resolve(this.dataRoot, plugin.id) }, {
-        cwd: plugin.root, maxFrameBytes: plugin.granted.includes('admin.provide') ? 65536 : 8192,
+        cwd: plugin.root, maxFrameBytes: plugin.builtinInput === 'vision' && this.options.astraEnabled
+          ? 1250000 : plugin.granted.includes('admin.provide') ? 65536 : 8192,
         writeTimeoutMs: this.options.writeTimeoutMs ?? 3000,
         pluginJobPython: this.jobPython,
         stderrMaxBytesPerSec: 65536,
@@ -573,7 +608,8 @@ export class PluginHost {
       }, this.options.restartResetMs ?? 30_000).unref()
       console.error(`plugin.${plugin.id} ready`)
       if (plugin.granted.includes('stage.read')) run.stageQueue.push(this.snapshot())
-      if (plugin.builtinVoice)
+      if (plugin.builtinInput === 'vision') run.pendingVisionPause = this.visionPaused
+      if (plugin.builtinInput === 'voice')
         run.pendingVoicePlayback = this.options.getStagePlayback().some(event => event.type === 'playback_start')
       if (this.options.isAudioReady()) this.notifyAudioReady(plugin, run)
       void this.flushWrites(plugin, run)
@@ -655,20 +691,40 @@ export class PluginHost {
     for (const plugin of this.plugins) {
       const { run } = plugin
       if (!run?.ready || !plugin.granted.includes('context.provide')) continue
-      // Voice context is a short-lived cache, independent of viewer text.
-      if (plugin.builtinVoice && input.source === 'plugin:' + plugin.id) continue
-      lookups.push(run.rpc.request({ type: 'context.request', text: plugin.builtinVoice ? '' : input.text,
-        tags: plugin.builtinVoice ? [] : input.tags }, signal)
+      // Both input plugins read only their short-lived caches, without viewer data.
+      if (plugin.builtinInput === 'voice' && input.source === 'plugin:' + plugin.id) continue
+      lookups.push(run.rpc.request({ type: 'context.request', text: plugin.builtinInput ? '' : input.text,
+        tags: plugin.builtinInput ? [] : input.tags }, signal)
         .then(result => {
           if (result?.type !== 'context.result' || plugin.run !== run) return []
           if (result.entries.length) plugin.context.hits++
           else plugin.context.misses++
           this.options.count(`plugin.${plugin.id}.context.${result.entries.length ? 'hit' : 'miss'}`)
-          return result.entries
+          return plugin.builtinInput ? { kind: plugin.builtinInput, text: result.entries[0] ?? '' } : result.entries
         }))
     }
     if (!lookups.length) return undefined
-    return [...new Set((await Promise.all(lookups)).flat())].slice(0, 3)
+    const entries: string[] = []
+    let voice = '', vision = ''
+    for (const result of await Promise.all(lookups)) {
+      if (Array.isArray(result)) entries.push(...result)
+      else if (result.kind === 'voice') voice = result.text
+      else vision = result.text
+    }
+    if (vision) {
+      const screen = Array.from(vision).slice(0, 70)
+      const prefix = voice ? Array.from(voice).slice(0, 159 - screen.length).join('') + '｜' : ''
+      entries.splice(2, 0, prefix + screen.join(''))
+    } else if (voice) entries.push(voice)
+    return [...new Set(entries)].slice(0, 3)
+  }
+
+  pauseVision(active: boolean): void {
+    this.visionPaused = active
+    const plugin = this.plugins.find(p => p.builtinInput === 'vision')
+    if (!plugin?.run?.ready) return
+    plugin.run.pendingVisionPause = active
+    void this.flushWrites(plugin, plugin.run)
   }
 
   modelTools(): ModelTool[] {
@@ -705,7 +761,7 @@ export class PluginHost {
     for (const plugin of this.plugins) {
       const { run } = plugin
       if (run === null || !run.ready) continue
-      if (plugin.builtinVoice && event.type !== 'caption') {
+      if (plugin.builtinInput === 'voice' && event.type !== 'caption') {
         // Preserve a brief start even if playback ends before a blocked write completes.
         if (run.pendingVoicePlayback) run.voiceStartPending = true
         run.pendingVoicePlayback = event.type === 'playback_start'
@@ -738,6 +794,12 @@ export class PluginHost {
     run.writing = true
     try {
       while (plugin.run === run) {
+        if (run.pendingVisionPause !== undefined) {
+          const active = run.pendingVisionPause
+          run.pendingVisionPause = undefined
+          await run.worker.send({ type: 'vision.pause', active })
+          continue
+        }
         // Playback gates must reach the voice worker before a queued push-to-talk release.
         if (run.pendingVoicePlayback !== undefined) {
           const active = run.voiceStartPending || run.pendingVoicePlayback

@@ -224,6 +224,8 @@ export class CosyEngine implements SentenceEngine {
   private verifiedModel: string | null = null
   private _workerInfo: Readonly<CosyWorkerInfo> | null = null
   ready = false
+  // Hold background GPU work through native cancellation, including worker recovery.
+  onGpuBusy?: (busy: boolean) => void
   get workerInfo(): Readonly<CosyWorkerInfo> | null {
     return this._workerInfo
   }
@@ -404,6 +406,7 @@ export class CosyEngine implements SentenceEngine {
       }
       this.clearReadyTimer()
       this.ready = true
+      this.onGpuBusy?.(false)
       this.failures = 0
       this.metrics.faults.delete('tts_exit')
       this.metrics.clearFaultSource('config_io', 'tts_start')
@@ -452,6 +455,7 @@ export class CosyEngine implements SentenceEngine {
       if (out.length) await job.channel.push({ samples: out, sampleRate: audioFormat.sampleRate })
       else await this.returnCredit(worker, job)
     } else if (e.type === 'end' || e.type === 'error') {
+      this.onGpuBusy?.(false)
       let tail: Float32Array | undefined
       if (e.type === 'error') {
         job.incomplete = job.samples ? 'partial' : 'failed'
@@ -513,6 +517,7 @@ export class CosyEngine implements SentenceEngine {
     const pending = this.cancelling
     if (!pending) return
     this.cancelling = null
+    if (this.ready) this.onGpuBusy?.(false)
     clearTimeout(pending.timer)
     pending.settled.abort()
   }
@@ -533,6 +538,7 @@ export class CosyEngine implements SentenceEngine {
   private retire(worker: WorkerProcess): Promise<void> {
     this.worker = null
     this.ready = false
+    this.onGpuBusy?.(true)
     this._workerInfo = null
     this.clearReadyTimer()
     this.settleCancellation()
@@ -597,6 +603,7 @@ export class CosyEngine implements SentenceEngine {
     const cancel = () => this.cancelJob(worker, job)
     signal.addEventListener('abort', cancel, { once: true })
     try {
+      this.onGpuBusy?.(true)
       await this.sendCommand(worker, command)
       job.resume()
       for await (const chunk of job.channel) {

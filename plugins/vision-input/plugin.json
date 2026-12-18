@@ -1,0 +1,10 @@
+{
+  "id": "vision-input",
+  "apiVersion": 1,
+  "entry": "index.py",
+  "permissions": ["context.provide", "admin.provide"],
+  "admin": {
+    "ui": "vision-input",
+    "actions": ["status", "windows", "begin", "stop"]
+  }
+}

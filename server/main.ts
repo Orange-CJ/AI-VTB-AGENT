@@ -223,6 +223,8 @@ const pluginHost = replay !== null && pluginsConfig === undefined ? null : await
   sample: (name, ms) => metrics.sample(name, ms),
 })
 
+if (pluginHost) tts.onGpuBusy = busy => pluginHost.pauseVision(busy)
+
 const coordinator: TurnCoordinator = new TurnCoordinator({
   config,
   getLlmKey: () => llmKey,
