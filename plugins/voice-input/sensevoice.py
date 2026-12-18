@@ -16,6 +16,21 @@ class ModelFileError(ValueError):
     """Only report fixed model basenames, never native errors or local paths."""
 
 
+def trim_silence(audio):
+    # VAD can miss quiet syllables. Trim only sustained quiet edges below -60 dBFS
+    # peak, keeping 320 ms of padding on both sides and all interior pauses.
+    margin = 5120
+    minimum = 12800  # 800 ms at 16 kHz
+    if len(audio) < margin + minimum:
+        return audio
+    active = np.abs(audio) >= 0.001
+    left = int(active.argmax()) - margin
+    right = int(active[::-1].argmax()) - margin
+    start = left if left >= minimum else 0
+    stop = len(audio) - right if right >= minimum else len(audio)
+    return audio[start:stop]
+
+
 class SenseVoice:
     def __init__(self, folder):
         for name, expected in FILES.items():
@@ -57,6 +72,6 @@ class SenseVoice:
         if not audio.size or not self.has_speech(audio):
             return ''
         stream = self.recognizer.create_stream()
-        stream.accept_waveform(16000, audio)
+        stream.accept_waveform(16000, trim_silence(audio))
         self.recognizer.decode_stream(stream)
         return ' '.join(stream.result.text.split())[:256]

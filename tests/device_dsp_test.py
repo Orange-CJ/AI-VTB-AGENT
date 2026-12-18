@@ -252,5 +252,17 @@ class VoiceInputTest(unittest.TestCase):
             self.assertIn(name, error)
             self.assertNotIn(folder, error)
 
+    def test_gate_rejects_silence_and_preserves_quiet_speech_and_pauses(self):
+        model = object.__new__(self.sensevoice.SenseVoice)
+        model.vad, model.recognizer = MagicMock(), MagicMock()
+        model.vad.empty.return_value = True
+        self.assertEqual(model.recognize(bytes(3200)), '')
+        model.recognizer.create_stream.assert_not_called()
+        model.vad.reset.assert_called_once()
+        speech = np.r_[np.full(1600, 0.002), np.zeros(24000), np.full(1600, 0.2)]
+        trimmed = self.sensevoice.trim_silence(np.pad(speech, 32000))
+        np.testing.assert_array_equal(trimmed, np.pad(speech, 5120))
+
+
 if __name__ == '__main__':
     unittest.main()
