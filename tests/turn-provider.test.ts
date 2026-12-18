@@ -2,12 +2,12 @@ import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import childProcess, { ChildProcess, type SpawnOptions } from 'node:child_process'
-import { mkdir, readFile, rmdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readFile, rmdir, stat, writeFile } from 'node:fs/promises'
+import { delimiter, join } from 'node:path'
 import { type ServerResponse } from 'node:http'
 import { timing } from '../contracts/index'
 import { parseRetryAfterMs } from '../server/TurnCoordinator'
-import { Astra, astraOptions, gameRoute } from '../server/Astra'
+import { Astra, astraOptions, astraProcess, gameRoute } from '../server/Astra'
 import { loadAstraControl } from '../server/AstraControl'
 import { WorkerProcess } from '../server/WorkerProcess'
 import { fixtureDir } from './fixtures/workspace'
@@ -55,6 +55,32 @@ test('Astra rejects relative, active, nested and configured homes before spawnin
   assert.equal(start.mock.callCount(), 0)
 })
 
+function useCliPath(t: TestContext, path: string) {
+  const previous = process.env.PATH
+  process.env.PATH = path
+  t.after(() => {
+    if (previous === undefined) delete process.env.PATH
+    else process.env.PATH = previous
+  })
+}
+
+test('Astra finds the native Windows npm binary without executing the shim and prefers a direct exe', async t => {
+  const home = await fixtureDir(t), npm = await fixtureDir(t, 'npm path '), native = await fixtureDir(t)
+  useCliPath(t, ['.', '"' + npm + '"', native].join(delimiter))
+  const scope = join(npm, 'node_modules', '@openai')
+  const pkg = 'codex-win32-' + process.arch
+  const target = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc'
+  await writeFile(join(npm, 'codex.cmd'), 'not a launcher')
+  for (const root of [join(scope, pkg), join(scope, 'codex', 'node_modules', '@openai', pkg)]) {
+    const bin = join(root, 'vendor', target, 'bin')
+    await mkdir(bin, { recursive: true })
+    await writeFile(join(bin, 'codex.exe'), '')
+    assert.equal(astraProcess(home).executable, join(bin, 'codex.exe'))
+  }
+  await writeFile(join(native, 'codex.exe'), '')
+  assert.equal(astraProcess(home).executable, join(native, 'codex.exe'))
+})
+
 test('Astra browser login isolates credentials, serializes attempts and never starts a model', async t => {
   const runtime = await fixtureDir(t), local = await fixtureDir(t)
   const signal = new AbortController()
@@ -64,6 +90,13 @@ test('Astra browser login isolates credentials, serializes attempts and never st
   const env = { LOCALAPPDATA: local }
   const control = await loadAstraControl(runtime, true, env, { signal: signal.signal, publish })
   const login = () => control.control({ action: 'login', requestId: 'auth', revision: 0 }, undefined, '', false)
+  useCliPath(t, local)
+  await writeFile(join(local, 'codex.cmd'), 'never execute this shim')
+  assert.equal((await login()).ok, false)
+  assert.equal(launch.mock.callCount(), 0)
+  await assert.rejects(stat(home), { code: 'ENOENT' })
+  const cli = join(local, 'codex.exe')
+  await writeFile(cli, '')
   assert.equal(control.status().login, 'missing')
   assert.equal((await login()).ok, true)
   assert.equal(control.status().login, 'waiting')
@@ -71,7 +104,7 @@ test('Astra browser login isolates credentials, serializes attempts and never st
   assert.equal(launch.mock.callCount(), 1)
   const first = launch.mock.calls[0]
   const [exe, args, options] = first.arguments as unknown as [string, string[], SpawnOptions]
-  assert.equal(exe, 'codex.exe')
+  assert.equal(exe, cli)
   assert.equal(args.at(-1), 'login')
   assert.ok(args.includes('cli_auth_credentials_store="file"'))
   assert.equal(options.env?.CODEX_HOME, home)
@@ -143,6 +176,9 @@ test('Astra failed save releases the writer without advancing the revision', asy
 
 async function setupAstra(t: TestContext, rotationMs = 0) {
   const home = await fixtureDir(t)
+  const bin = await fixtureDir(t)
+  useCliPath(t, bin)
+  await writeFile(join(bin, 'codex.exe'), '')
   const start = t.mock.method(WorkerProcess.prototype, 'start', () => {})
   const close = t.mock.method(WorkerProcess.prototype, 'close')
   let now = 0, threads = 0

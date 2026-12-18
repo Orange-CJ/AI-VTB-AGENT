@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { Writable } from 'node:stream'
 import { astraModelPattern, type AstraStatus, type StreamEvent, type Usage } from '../contracts/index'
 import type { RequestTrace } from './LLMStreamWorker'
@@ -33,7 +33,34 @@ export function hasAstraCredentials(path: string) {
   catch { return false }
 }
 
+// Explorer may only see npm's codex.cmd. Resolve its native package without
+// executing a shell, loading package code or searching the login directory.
+function codexExecutable() {
+  const dirs = (process.env.PATH ?? '').split(delimiter).map(d => d.trim().replace(/^"(.*)"$/, '$1')).filter(isAbsolute)
+  const file = (path: string) => statSync(path, { throwIfNoEntry: false })?.isFile()
+  for (const dir of dirs) {
+    const exe = join(dir, 'codex.exe')
+    if (file(exe)) return exe
+  }
+  const arch = process.arch
+  if (arch === 'x64' || arch === 'arm64') {
+    const target = arch === 'x64' ? 'x86_64-pc-windows-msvc' : 'aarch64-pc-windows-msvc'
+    for (const dir of dirs) {
+      if (!file(join(dir, 'codex.cmd'))) continue
+      const scope = join(dir, 'node_modules', '@openai')
+      const cli = join(scope, 'codex')
+      const pkg = 'codex-win32-' + arch
+      for (const root of [join(cli, 'node_modules', '@openai', pkg), join(scope, pkg), cli]) {
+        const exe = join(root, 'vendor', target, 'bin', 'codex.exe')
+        if (file(exe)) return exe
+      }
+    }
+  }
+  throw Error('cli')
+}
+
 export function astraProcess(path: string, create = false) {
+  const executable = codexExecutable()
   const home = isolatedHome(path, create)
   const cwd = join(home, 'empty')
   mkdirSync(cwd, { recursive: true })
@@ -42,7 +69,7 @@ export function astraProcess(path: string, create = false) {
   for (const [k, v] of Object.entries(process.env)) {
     if (v && /^(path|systemroot|comspec|windir|systemdrive|programfiles(\(x86\))?|localappdata|appdata|userprofile|programdata|pathext|processor_architecture|lang|os)$/i.test(k)) env[k] = v
   }
-  return { cwd, env }
+  return { executable, cwd, env }
 }
 
 const normalize = (text: string) => text.normalize('NFKC').replace(/\s+/gu, '').toLowerCase()
@@ -108,9 +135,9 @@ class Connection {
   exhaustedUntil = 0
 
   constructor(private readonly options: AstraOptions, private readonly onChange: (source: Connection) => void) {
-    const { cwd, env } = astraProcess(options.home)
+    const { executable, cwd, env } = astraProcess(options.home)
     this.cwd = cwd
-    this.worker = new WorkerProcess('codex.exe', ['app-server', '--listen', 'stdio://', ...flags],
+    this.worker = new WorkerProcess(executable, ['app-server', '--listen', 'stdio://', ...flags],
       async raw => {
         if (!record(raw) || ('id' in raw && 'method' in raw)) {
           void this.close() // Never approve a server-initiated request.
@@ -334,7 +361,7 @@ export class Astra {
     if (quota) this.quotaUntil = this.blockedUntil
     this.countMetric(quota ? 'astra.quota' : 'astra.unavailable')
     console.warn('astra.fallback', quota ? 'quota' : error instanceof Error &&
-      /^(home|login|model|tool|closed|timeout|rpc|incomplete|delta)$/.test(error.message) ? error.message : 'unavailable')
+      /^(home|cli|login|model|tool|closed|timeout|rpc|incomplete|delta)$/.test(error.message) ? error.message : 'unavailable')
     this.retire()
     if (!this.warming) this.notify()
   }

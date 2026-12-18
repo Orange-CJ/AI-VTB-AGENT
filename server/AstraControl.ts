@@ -49,11 +49,15 @@ export async function loadAstraControl(runtime: string, hasKey: boolean, env = p
   function startLogin() {
     let isolated
     try { isolated = astraProcess(home, true) }
-    catch { return { ok: false, message: '独立目录不可用，请检查目录权限和隔离设置。' } }
+    catch (error) {
+      return { ok: false, message: error instanceof Error && error.message === 'cli'
+        ? '找不到 Codex CLI，请检查 PATH 或 npm 安装后重试。'
+        : '独立目录不可用，请检查目录权限和隔离设置。' }
+    }
     // The CLI opens the browser itself. Never put OAuth links or account details in logs or frames.
-    const child = childProcess.spawn('codex.exe', ['-c', 'cli_auth_credentials_store="file"', '-c', 'analytics.enabled=false',
+    const child = childProcess.spawn(isolated.executable, ['-c', 'cli_auth_credentials_store="file"', '-c', 'analytics.enabled=false',
       '-c', 'check_for_update_on_startup=false', 'login'], {
-      ...isolated, windowsHide: true, stdio: 'ignore', timeout: 240_000, signal: lifecycle?.signal,
+      cwd: isolated.cwd, env: isolated.env, windowsHide: true, stdio: 'ignore', timeout: 240_000, signal: lifecycle?.signal,
     })
     login = 'waiting'
     let settled = false

@@ -10,7 +10,9 @@ Astra 默认关闭。启用后，内核通过独立的 Codex app-server 生成�
 
 ## 启用与关闭
 
-保留原回复模型和有效密钥，供降级和后台总结使用。确认 `codex.exe` 在 PATH 中，当前账号能使用你指定的模型和 `low` 推理档。需要看图时，模型还须支持图片输入。回放模式不会启动 Astra。
+保留原回复模型和有效密钥，供降级和后台总结使用。确认当前账号能使用你指定的模型和 `low` 推理档。需要看图时，模型还须支持图片输入。回放模式不会启动 Astra。
+
+双击启动时，独立登录和回复都优先使用 Windows PATH 中的 `codex.exe`。如果 PATH 中只有 npm 全局安装的 `codex.cmd`，内核会直接启动对应包内的原生程序。日志出现 `astra.fallback cli` 时，请在普通 PowerShell 中检查 `Get-Command codex.exe,codex.cmd -ErrorAction SilentlyContinue`，并确认 npm 安装包含对应架构的原生包。修复 PATH 后退出并重新启动内核。
 
 1. 在「路由 → Astra · 实验性回复模型」点击「独立登录」，在内核所在电脑的浏览器中选择账号并授权。面板最多等待 4 分钟。登录只启动 Codex 登录流程，不启用模型、不预热。
 2. 面板显示「独立登录成功」后，填写当前账号可用的模型 ID，例如 `gpt-6.3-astra`。点「填入示例」可直接填入，示例不代表账号有权限使用该模型。模型 ID 不能包含空格。
@@ -18,7 +20,7 @@ Astra 默认关闭。启用后，内核通过独立的 Codex app-server 生成�
 
 「已检测到独立登录凭据」表示本机已有独立凭据文件，不代表会话仍有效。关闭或降级时可在空闲期重新登录。浏览器授权由 [Codex CLI](https://developers.openai.com/codex/auth/) 处理，控制台不接收登录链接、验证码或令牌。独立目录仅隔离本机登录数据，使用同一账号仍共享额度。
 
-如需手动登录，在 PowerShell 中运行以下命令。不要复制现用登录文件，也不要把项目文件、`config.toml` 或 `AGENTS.md` 放进专用目录。
+如需手动登录，在 PowerShell 中运行以下命令。如果只装了 npm 版，请把命令里的 `codex.exe` 换成 `codex.cmd`。不要复制现用登录文件，也不要把项目文件、`config.toml` 或 `AGENTS.md` 放进专用目录。
 
 ```powershell
 $env:VTUBER_ASTRA_HOME = Join-Path $env:LOCALAPPDATA 'vtuber-astra'
