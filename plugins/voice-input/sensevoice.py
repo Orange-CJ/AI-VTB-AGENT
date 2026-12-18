@@ -2,7 +2,6 @@
 import hashlib
 
 import numpy as np
-import sherpa_onnx as sh
 
 
 # Validate the tested export before handing model files to native code.
@@ -13,13 +12,21 @@ FILES = {
 }
 
 
+class ModelFileError(ValueError):
+    """Only report fixed model basenames, never native errors or local paths."""
+
+
 class SenseVoice:
     def __init__(self, folder):
         for name, expected in FILES.items():
-            with (folder / name).open('rb') as source:
-                if hashlib.file_digest(source, 'sha256').hexdigest() != expected:
-                    raise ValueError(f'{name} 校验失败')
+            try:
+                with (folder / name).open('rb') as source:
+                    if hashlib.file_digest(source, 'sha256').hexdigest() != expected:
+                        raise ModelFileError(f'{name} 校验失败')
+            except FileNotFoundError as error:
+                raise ModelFileError(f'缺少 {name}') from error
 
+        import sherpa_onnx as sh
         self.recognizer = sh.OfflineRecognizer.from_sense_voice(
             model=str(folder / 'model.int8.onnx'), tokens=str(folder / 'tokens.txt'),
             num_threads=2, language='zh', use_itn=False, provider='cpu')

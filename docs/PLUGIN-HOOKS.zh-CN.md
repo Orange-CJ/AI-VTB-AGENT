@@ -40,7 +40,16 @@ if ((Get-FileHash $archive).Hash -ne '7D1EFA2138A65B0B488DF37F8B89E3D91A60676E41
 New-Item -ItemType Directory -Force -Path $model | Out-Null
 tar -xjf $archive -C $model --strip-components 1
 if ($LASTEXITCODE) { throw '模型解压失败' }
-Invoke-WebRequest "$base/silero_vad.onnx" -OutFile "$model/silero_vad.onnx" -ErrorAction Stop
+$vad = New-TemporaryFile -ErrorAction Stop
+try {
+    Invoke-WebRequest "$base/silero_vad.onnx" -OutFile $vad.FullName -ErrorAction Stop
+    if ((Get-FileHash -LiteralPath $vad.FullName -Algorithm SHA256 -ErrorAction Stop).Hash -ne '9E2449E1087496D8D4CABA907F23E0BD3F78D91FA552479BB9C23AC09CBB1FD6') {
+        throw 'silero_vad.onnx 校验失败，请核对下载来源和版本。'
+    }
+    Copy-Item -LiteralPath $vad.FullName -Destination "$model/silero_vad.onnx" -ErrorAction Stop
+} finally {
+    Remove-Item -LiteralPath $vad.FullName -ErrorAction Stop
+}
 ```
 
 重启插件后进入详情页，等待模型加载。插件会校验该目录下的 `model.int8.onnx`、`tokens.txt` 和 `silero_vad.onnx`。可用时按键默认选择 SenseVoice，也可手动切到 Vosk Small。缺少依赖、文件损坏或版本不匹配时，面板会提示并保留 Vosk。采集期间不能切换引擎，识别失败不会把录音转交其他引擎重试。

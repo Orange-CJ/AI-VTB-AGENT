@@ -66,8 +66,11 @@ class Voice:
         try:
             if not SENSE_MODEL.is_dir():
                 return None, '未安装 SenseVoice，按键对话使用 Vosk Small。'
-            from sensevoice import SenseVoice
-            return SenseVoice(SENSE_MODEL), ''
+            from sensevoice import ModelFileError, SenseVoice
+            try:
+                return SenseVoice(SENSE_MODEL), ''
+            except ModelFileError as error:
+                return None, f'SenseVoice {error}，请按插件指南重新安装后重启插件。'
         except PermissionError:
             return None, '无法读取 SenseVoice 文件，请检查访问权限后重启插件。'
         except FileNotFoundError:
@@ -164,7 +167,7 @@ class Voice:
                 if engine != 'vosk' and (engine != 'sensevoice' or mode != 'talk'):
                     return {'ok': False, 'error': '当前模式不支持该识别引擎。'}
                 if engine == 'sensevoice' and self.sense is None:
-                    return {'ok': False, 'error': self.sense_error}
+                    return {'ok': False, 'error': self.sense_error or 'SenseVoice 不可用。'}
                 self.message = self.context = self.preview = ''
                 self.pending = None
                 self.release = None

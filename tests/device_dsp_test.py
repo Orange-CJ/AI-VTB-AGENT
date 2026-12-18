@@ -176,5 +176,39 @@ class DeviceDspTest(unittest.TestCase):
         self.assertAlmostEqual(events[1]['ts'], base_ts + 500 * 1000 / device.RATE, places=4)
 
 
+class VoiceInputTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        for name in ('index', 'sensevoice'):
+            spec = importlib.util.spec_from_file_location(name, ROOT / 'plugins' / 'voice-input' / (name + '.py'))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            setattr(cls, name, module)
+
+    def setUp(self):
+        self.voice = self.index.Voice()
+        self.mic = {'index': 1, 'name': 'test'}
+        self.session = '0' * 36
+
+    def test_engine_validation_before_opening_input(self):
+        v = self.voice
+        v.devices, v.state = [self.mic], 'ready'
+        for mode, engine in [('talk', 'unknown'), ('listen', 'sensevoice'), ('talk', 'sensevoice')]:
+            result = v.admin('begin', dict(session=self.session, mode=mode, engine=engine, device=self.mic))
+            self.assertFalse(result['ok'])
+            self.assertTrue(result['error'])
+            self.assertIsNone(v.capture_thread)
+
+    def test_model_error_names_only_the_invalid_file(self):
+        name = 'silero_vad.onnx'
+        with tempfile.TemporaryDirectory() as folder, patch.object(self.index, 'SENSE_MODEL', pathlib.Path(folder)), \
+             patch.dict('sys.modules', sensevoice=self.sensevoice), \
+             patch.object(self.sensevoice, 'FILES', {name: self.sensevoice.FILES[name]}):
+            (pathlib.Path(folder) / name).write_bytes(b'corrupt')
+            model, error = self.voice.prepare_sense()
+            self.assertIsNone(model)
+            self.assertIn(name, error)
+            self.assertNotIn(folder, error)
+
 if __name__ == '__main__':
     unittest.main()
