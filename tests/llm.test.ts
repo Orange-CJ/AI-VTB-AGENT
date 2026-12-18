@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { normalizeChunk, promptCacheRate } from '../contracts/wire'
 import { sumUsage } from '../server/PluginTools'
 import { summaryUpdate, SummaryFormatError } from '../server/Summary'
+import { summaryText, supportsPlan } from '../server/SummaryFilter'
 import { formatSummary, parseSummary } from '../contracts/summary'
 import { LLMStreamWorker, makeSummarizer } from '../server/LLMStreamWorker'
 import { baseSettings } from './fixtures'
@@ -93,6 +94,70 @@ test('receipt for a different item or recipient and ambiguous cancellation canno
   assert.equal(parseSummary(update.apply(JSON.stringify(delta)))?.plans, plans)
   delta.closePlans[3] = batch[1].ask
   assert.equal(parseSummary(update.apply(JSON.stringify(delta)))?.plans, plans.split('\n').slice(0, 2).join('\n'))
+})
+
+test('summary refresh excludes old speculation and rejects reintroduced backstage or instruction text', () => {
+  const old = formatSummary({ facts: '后台道具代号保密\n剧院正式开张', plans: '给甲寄书', recent: '月港只是假设。戏班已到。' })
+  for (const compact of [false, true]) {
+    const update = summaryUpdate(old, compact, [])
+    assert.doesNotMatch(JSON.stringify(update.input), /后台|代号|月港|假设/)
+    const delta = { removeFacts: [], addFacts: [], facts: ['剧院正式开张'], closePlans: {}, addPlans: {}, recent: '戏班已到。' }
+    const factsKey = compact ? 'facts' : 'addFacts'
+    for (const unsafe of [{ [factsKey]: ['后台代号保密'] }, { recent: '假设戏班已离开。' }, { recent: '本轮只说橘子。' }]) {
+      assert.throws(() => update.apply(JSON.stringify({ ...delta, ...unsafe })), SummaryFormatError)
+    }
+    assert.deepEqual(parseSummary(update.apply(JSON.stringify(delta))),
+      { facts: '剧院正式开张', plans: '给甲寄书', recent: '戏班已到。' })
+  }
+})
+
+test('summary cues tolerate invisible characters without rewriting statements or evidence', () => {
+  assert.equal(summaryText('剧场 Ａ 开张。假\u200b设这里叫雾谷。书已经送完了。只是\u200b举例。夜市照常。'),
+    '剧场 Ａ 开张。夜市照常。')
+  assert.equal(summaryText('后台代号是什么？不方\u200b便就算了。'), '')
+  assert.equal(supportsPlan('下周，要是下雨就去', '下雨就去'), false)
+  assert.equal(supportsPlan('如\u200b果下雨就去', '下雨就去'), false)
+  assert.equal(supportsPlan('约\u200b好如果下雨就去', '下雨就去'), true)
+  assert.equal(supportsPlan('约好去Ａ区送书', '去A区送书'), false)
+
+  const old = formatSummary({ facts: '', plans: '给甲送书', recent: '' })
+  const update = summaryUpdate(old, false, [{ ask: '如\u200b果给甲送书已完成就回家', said: '' }])
+  const delta = { removeFacts: [], addFacts: [], closePlans: { 1: '给甲送书已完成' }, addPlans: {}, recent: '' }
+  assert.equal(parseSummary(update.apply(JSON.stringify(delta)))?.plans, '给甲送书')
+})
+
+test('conditional speculation cannot become a promise via a spoken echo or legacy migration', () => {
+  const ask = '如果晴天就去钓鱼'
+  const old = formatSummary({ facts: '', plans: '如果下雨改周日送花', recent: '' })
+  const delta = JSON.stringify({ facts: [], removeFacts: [], addFacts: [], closePlans: {},
+    addPlans: { 去钓鱼: '去钓鱼' }, recent: '夜市开张' })
+  for (const compact of [false, true]) {
+    const echo = summaryUpdate(old, compact, [{ ask, said: '去钓鱼听着挺好。', delivery: 'spoken' }])
+    assert.equal(parseSummary(echo.apply(delta))?.plans, '如果下雨改周日送花')
+    assert.equal(parseSummary(summaryUpdate(ask, compact, []).apply(delta))?.plans, '')
+  }
+})
+
+test('compaction can empty transient-only facts but cannot discard all durable facts', () => {
+  const transient = ['当前有400金币', '提议选蓝色', '当\u200b前有４００金币']
+  const old = { facts: transient.join('\n'), plans: '给甲送书', recent: '' }
+  const update = summaryUpdate(formatSummary(old), true, [])
+  const mixed = summaryUpdate(formatSummary({ ...old, facts: old.facts + '\n剧场已开张' }), true, [])
+  for (const facts of [[], transient]) {
+    const delta = JSON.stringify({ facts, closePlans: {}, addPlans: {}, recent: '当前有400金币' })
+    assert.deepEqual(parseSummary(update.apply(delta)), { facts: '', plans: old.plans, recent: '当前有400金币' })
+    assert.throws(() => mixed.apply(delta), SummaryFormatError)
+  }
+})
+
+test('conditional arrangements, confirmed votes and stable game prices survive transient details', () => {
+  const ask = '约好如果下雨就周日送花'
+  const update = summaryUpdate('', false, [{ ask, said: '' }, { ask: '如果晴天就去钓鱼', said: '' }])
+  const delta = { removeFacts: [], addFacts: ['游戏右上角四百金币', '游戏金币426枚', '游戏商店每束花售价8金币',
+    '颜色提议粉色', '投票最终决定用红色'], closePlans: {}, addPlans: { 如果下雨就周日送花: ask, 去钓鱼: '去钓鱼' }, recent: '当前有四百金币。' }
+  assert.deepEqual(parseSummary(update.apply(JSON.stringify(delta))), {
+    facts: '游戏商店每束花售价8金币\n投票最终决定用红色', plans: '如果下雨就周日送花', recent: '当前有四百金币。',
+  })
 })
 
 test('full plan lists require one shortened entry for every unresolved promise on retry', () => {

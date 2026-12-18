@@ -16,6 +16,7 @@ import { DEFAULT_PERSONA } from './config'
 import { blivechatViewerPrefix, normalizeEventId, numericViewerIdPattern, openIdPattern, SummaryAuthError, SummaryUnavailable, viewerKind } from './types'
 import { formatSummary, layeredLimit, legacySummaryLimit, parseSummary, summarySections, validSummary } from '../contracts/summary'
 import { SummaryFormatError } from './Summary'
+import { summaryBatch } from './SummaryFilter'
 const clip = (value: string, n: number) => Array.from(value).slice(0, n).join('')
 const dayMs = 86_400_000
 function restoreSummary(text: string): string {
@@ -842,13 +843,21 @@ export class ContextManager {
     this.clearSummaryRetry()
     if (this.activeBatch === null) this.activeBatchFailures = 0
     const batch = this.activeBatch ?? this.pending.splice(0, initial.summaryBatch)
+    // Apply trusted delivery markers after filtering the conversation itself.
+    const forModel = summaryBatch(batch).map(pair => ({ ...pair, said: replyForModel(pair) }))
+    if (!forModel.length) {
+      this.activeBatch = null
+      this.activeBatchFailures = 0
+      this.persistAndNotify()
+      void this.drain()
+      return
+    }
     const request = new AbortController()
     this.activeBatch = batch
     this.summaryRequest = request
     this.notifyChange()
     let text: string | undefined
     try {
-      const forModel = batch.map(pair => ({ ...pair, said: replyForModel(pair) }))
       const old = this.summary
       let result: string
       try {
@@ -910,7 +919,7 @@ export class ContextManager {
       this.activeBatchFailures = 0
       this.summary = text
       if (!this.hasUnattributedSummary) {
-        for (const item of batch) {
+        for (const item of forModel) {
           if (item.eventId) this.summarizedEventIds.add(item.eventId)
           if (!item.eventId || this.summarizedEventIds.size > maxSummaryEventIds) {
             this.summarizedEventIds.clear()
