@@ -129,13 +129,17 @@ async function run(name, text, action, emotion = name === 'normal' ? 'happy' : '
       '$record | ConvertTo-Json -Compress',
     ].join('; ')
     item.actionAt = Date.now()
-    const { SystemRoot, TEMP, TMP } = process.env
+    const { TEMP, TMP } = process.env
+    const SystemRoot = process.env.SystemRoot?.trim() || process.env.WINDIR?.trim() || 'C:\\Windows'
     const powershell = join(SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
     item.killed = JSON.parse(
       execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', command], {
         encoding: 'utf8',
         windowsHide: true,
-        env: { SystemRoot, WINDIR: SystemRoot, TEMP, TMP, COSY_KERNEL_PID: String(kernelPid), COSY_WORKER_EXE: workerExe },
+        env: {
+          SystemRoot, WINDIR: SystemRoot, ...(TEMP && { TEMP }), ...(TMP && { TMP }),
+          COSY_KERNEL_PID: String(kernelPid), COSY_WORKER_EXE: workerExe,
+        },
       })
     )
     item.killCompletedAt = Date.now()

@@ -142,7 +142,9 @@ test('hardware acceptance requires a named audio endpoint and reads the isolated
     await assert.rejects(loadHardwareRoute(root, env), /device index and deviceName/)
   }
   await writeFile(route, '\uFEFF{"device":0,"deviceName":"隔离输出"}')
+  await writeFile(join(root, 'config.local.json'), '{}')
   const selected = await loadHardwareRoute(root, env)
+  assert.ok(selected.protectedFiles.includes('config.local.json'))
   assert.equal(selected.configPath, 'custom.json')
   assert.equal(selected.device, 0)
   assert.equal(selected.deviceName, '隔离输出')
@@ -168,7 +170,6 @@ test('D02 hardware session reports failed scene restore, still restores the prof
     [profile]: 'FilePath=original',
     'artifacts/recordings/obs-hold.png': '',
     'config.local.json': '\uFEFF{"voiceId":"test"}',
-    'config.cosy-candidate.json': '{}',
     'configs/obs-route.local.json': '{"device":7,"deviceName":"隔离输出"}',
     'runtime/settings.json': '{"voice":"missing"}',
     'runtime/stage-state.json': '{}',
@@ -193,7 +194,7 @@ test('D02 hardware session reports failed scene restore, still restores the prof
     const copy = fs.copyFile
     fs.copyFile = async (src, dst) => {
       if (src.endsWith('obs-scene-before.json')) {
-        await fs.unlink('config.cosy-candidate.json')
+        await fs.unlink('runtime/settings.json')
         throw new Error('injected scene failure')
       }
       return copy(src, dst)
@@ -211,7 +212,8 @@ test('D02 hardware session reports failed scene restore, still restores the prof
   assert.match(stderr, /Protected file changed/)
   const before = JSON.parse(await readFile(join(root, session, 'protected-before.json'), 'utf8'))
   const after = JSON.parse(await readFile(join(root, session, 'protected-after.json'), 'utf8'))
-  assert.equal(after['config.cosy-candidate.json'], null)
+  assert.ok(before['runtime/settings.json'])
+  assert.equal(after['runtime/settings.json'], null)
   assert.notEqual(before[scene], after[scene])
   assert.equal(before[profile], after[profile])
   assert.equal(await readFile(join(root, profile), 'utf8'), files[profile])

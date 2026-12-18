@@ -12,7 +12,7 @@ export async function loadHardwareRoute(root, env = process.env) {
     throw new Error('Isolated audio route requires a device index and deviceName: ' + routePath)
 
   // Protect existing local profiles even when the run uses a separate input config.
-  const optional = ['config.local.json', 'config.cosy-candidate.json'].filter(file => existsSync(resolve(root, file)))
+  const optional = existsSync(resolve(root, 'config.local.json')) ? ['config.local.json'] : []
   const protectedFiles = [...new Set([configPath, routePath, ...optional,
     'runtime/settings.json', 'runtime/stage-state.json', 'build/cosy-native/bin/cosy-worker.exe'])]
   return { configPath, device: route.device, deviceName: route.deviceName, protectedFiles }
