@@ -16,7 +16,9 @@ Windows 上在「插件 → 启用本地识图 → 窗口与识图」中选择�
 
 CPU 和 GPU 模式在本机处理画面，摘要作为不可信资料发给当前回复模型。选择[云端看图](ASTRA.zh-CN.md#可选的游戏画面)并开始采集后，内核可将所选窗口的图片发给 OpenAI。请避开含账号、聊天或其他敏感信息的窗口。采集只请求所选窗口的客户区，不回退到桌面。Windows 的 `PrintWindow` 可能无法读取独占全屏、受保护或硬件加速的游戏，也可能返回静止帧。窗口最小化、不可见或返回黑帧时清空缓存，恢复后等待新结果。停止识图释放模型显存。
 
-需要内核 Python 可导入 Pillow，PATH 中有支持 Qwen3.5 多模态的 `llama-server.exe`。开发时验证过 llama.cpp b11033。将 [Qwen3.5-0.8B GGUF](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0) 的 `Qwen3.5-0.8B-Q4_K_M.gguf` 和 `mmproj-F16.gguf` 放在项目根目录下的 `.cache/vision-08b/`。插件不会下载文件或切换到云端。
+需要内核 Python 可导入 Pillow，PATH 中有支持 Qwen3.5 多模态的 `llama-server.exe`。开发时验证过 llama.cpp b11033。将 [Qwen3.5-0.8B GGUF](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0) 的 `Qwen3.5-0.8B-Q4_K_M.gguf` 和 `mmproj-F16.gguf` 放在项目根目录下的 `assets/vision/qwen3.5-0.8b/`。插件不会下载文件或切换到云端。
+
+从旧版升级时，先停止识图，把 `.cache/vision-08b/` 中的这两个文件移到新目录，再重启识图插件，无需重新下载。
 
 | 识图设备 | 按比例缩放上限 | 推理间隔 | 从采集起有效 |
 | --- | --- | --- | --- |

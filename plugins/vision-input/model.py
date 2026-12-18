@@ -13,7 +13,8 @@ import subprocess
 import sys
 import time
 
-MODELS = Path(__file__).resolve().parents[2] / '.cache' / 'vision-08b'
+MODEL_DIR = 'assets/vision/qwen3.5-0.8b'
+MODELS = Path(__file__).resolve().parents[2] / MODEL_DIR
 WEIGHTS = 'Qwen3.5-0.8B-Q4_K_M.gguf'
 PROJECTOR = 'mmproj-F16.gguf'
 TRANSPORT_ERRORS = (ConnectionError, HTTPException, TimeoutError, json.JSONDecodeError, UnicodeDecodeError)
@@ -75,7 +76,7 @@ class Model:
 def server(stopped, backend):
     exe = shutil.which('llama-server.exe')
     if not exe or not all((MODELS / f).is_file() for f in (WEIGHTS, PROJECTOR)):
-        raise RuntimeError('需要 llama-server.exe 和 .cache/vision-08b 下的本地模型。')
+        raise RuntimeError(f'需要 llama-server.exe 和 {MODEL_DIR} 下的本地模型。')
     gpu = backend == 'gpu'
     if gpu:
         free = memory_free()
