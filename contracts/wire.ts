@@ -41,6 +41,21 @@ function parseErrorStatus(value: unknown): number | null {
 
 const tokenCount = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 
+// Both Astra and Chat Completions include cached tokens in the input total.
+export function promptCacheCounts(total: number | undefined, hit: unknown): Usage {
+  if (total === undefined || !tokenCount(hit) || hit > total) return {}
+  return { prompt_cache_hit_tokens: hit, prompt_cache_miss_tokens: total - hit }
+}
+
+export function promptCacheRate(usage: Usage | null): number | null {
+  const hit = usage?.prompt_cache_hit_tokens
+  if (hit === undefined) return null
+  const miss = usage?.prompt_cache_miss_tokens
+  const total = miss === undefined ? usage?.prompt_tokens : hit + miss
+  if (!total || hit > total || (usage?.prompt_tokens !== undefined && usage.prompt_tokens !== total)) return null
+  return hit / total
+}
+
 function parseUsage(value: unknown, observe?: (usage: object) => void): Usage | undefined {
   if (!record(value)) return undefined
   const usage: Usage = {}
@@ -51,6 +66,15 @@ function parseUsage(value: unknown, observe?: (usage: object) => void): Usage | 
     'prompt_cache_miss_tokens',
   ] as const) {
     if (tokenCount(value[key])) usage[key] = value[key]
+  }
+  const prompt = value.prompt_tokens_details
+  if (usage.prompt_cache_miss_tokens === undefined) {
+    const hit = usage.prompt_cache_hit_tokens ?? (record(prompt) ? prompt.cached_tokens : undefined)
+    Object.assign(usage, promptCacheCounts(usage.prompt_tokens, hit))
+  } else if (usage.prompt_tokens === undefined && usage.prompt_cache_hit_tokens !== undefined) {
+    // Tool continuations can mix providers' detailed and totals-only usage shapes.
+    const total = usage.prompt_cache_hit_tokens + usage.prompt_cache_miss_tokens
+    if (tokenCount(total)) usage.prompt_tokens = total
   }
   const details = value.completion_tokens_details
   if (record(details) && tokenCount(details.reasoning_tokens))

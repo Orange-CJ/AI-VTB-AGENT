@@ -71,11 +71,11 @@ test('fragmented tool calls reach the real wiki, only the continuation ends TTS,
         { index: 0, function: { arguments: 'ry":"行波管"}' } },
       ] }, finish_reason: 'tool_calls' }] })
       await new Promise(resolve => setTimeout(resolve, 250))
-      send({ choices: [], usage: { prompt_tokens: 3, completion_tokens: 2 } })
+      send({ choices: [], usage: { prompt_tokens: 3, completion_tokens: 2, prompt_cache_hit_tokens: 1, prompt_cache_miss_tokens: 2 } })
       response.end('data: [DONE]\n\n')
     } else {
       writeDelta(response, firstSentence)
-      response.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":5}}\n\ndata: [DONE]\n\n')
+      response.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":3}}}\n\ndata: [DONE]\n\n')
     }
   }, { plugins, thinking: 'disabled' })
   const finished = await turn.start(makeEvent({ text: '这个梗怎么接？' }))
@@ -94,7 +94,9 @@ test('fragmented tool calls reach the real wiki, only the continuation ends TTS,
   assert.match(two.content, /Traveling-Wave Tube/)
   assert.deepEqual(turn.sentences.map(s => s.text), [firstSentence])
   assert.equal(turn.events.filter(e => e.type === 'speak_done').length, 1)
-  assert.deepEqual(turn.events.find(e => e.type === 'metrics')?.usage, { prompt_tokens: 7, completion_tokens: 7 })
+  const metrics = turn.events.find(e => e.type === 'metrics')
+  assert.deepEqual(metrics?.usage, { prompt_tokens: 7, completion_tokens: 7, prompt_cache_hit_tokens: 4, prompt_cache_miss_tokens: 3 })
+  assert.equal(metrics?.cacheHitRate, 4 / 7)
   assert.doesNotMatch(JSON.stringify(turn.context.exportState()), /Traveling-Wave Tube|tool_calls|meme-wiki/)
   assert.deepEqual(plugins.status().plugins[0].tools, ['lookup', 'example'])
   const [old] = plugins.modelTools()

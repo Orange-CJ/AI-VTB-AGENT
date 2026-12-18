@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:f
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { Writable } from 'node:stream'
-import { astraModelPattern, type AstraStatus, type StreamEvent, type Usage } from '../contracts/index'
+import { astraModelPattern, promptCacheCounts, type AstraStatus, type StreamEvent, type Usage } from '../contracts/index'
 import type { RequestTrace } from './LLMStreamWorker'
 import { record } from './NativeStream'
 import { Channel, type Prompt, type StreamEngine } from './types'
@@ -299,7 +299,8 @@ class Connection {
         complete = !!item.text.trim()
       } else if (method === 'thread/tokenUsage/updated') {
         const u = object(object(p.tokenUsage).last)
-        usage = { prompt_tokens: count(u.inputTokens), prompt_cache_hit_tokens: count(u.cachedInputTokens),
+        const input = count(u.inputTokens)
+        usage = { prompt_tokens: input, ...promptCacheCounts(input, u.cachedInputTokens),
           completion_tokens: count(u.outputTokens), reasoning_tokens: count(u.reasoningOutputTokens) }
       } else if (method === 'turn/completed' && object(p.turn).id === id) {
         if (!complete || object(p.turn).status !== 'completed') throw Error('incomplete')

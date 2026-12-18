@@ -4,7 +4,8 @@ import { once } from 'node:events'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
-import { normalizeChunk } from '../contracts/wire'
+import { normalizeChunk, promptCacheRate } from '../contracts/wire'
+import { sumUsage } from '../server/PluginTools'
 import { LLMStreamWorker, makeSummarizer } from '../server/LLMStreamWorker'
 import { baseSettings } from './fixtures'
 import { loopback } from './fixtures/http'
@@ -20,6 +21,26 @@ test('summary prompts keep local identifiers out of model input without changing
   assert.ok(messages)
   assert.deepEqual(JSON.parse(messages.at(-1)!.content), { old: '旧摘要', batch: [data] })
   assert.equal(pair.eventId, 'raw')
+})
+
+test('prompt cache rates use input totals and reject missing, contradictory or partial tool reports', () => {
+  const [event] = normalizeChunk({ choices: [], usage: { prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: 350 } } })
+  assert.ok(event.type === 'usage')
+  assert.equal(event.usage.prompt_cache_miss_tokens, 650)
+  assert.equal(promptCacheRate(event.usage), 0.35)
+  assert.equal(promptCacheRate({ prompt_tokens: 100, prompt_cache_hit_tokens: 0 }), 0)
+  assert.equal(promptCacheRate({ prompt_tokens: 100, prompt_cache_hit_tokens: 100 }), 1)
+  assert.equal(promptCacheRate({ prompt_cache_hit_tokens: 3, prompt_cache_miss_tokens: 1 }), 0.75)
+  assert.equal(promptCacheRate({ prompt_cache_hit_tokens: 1 }), null)
+  assert.equal(promptCacheRate({ prompt_tokens: 10, prompt_cache_hit_tokens: 11 }), null)
+  assert.equal(promptCacheRate({ prompt_tokens: 10, prompt_cache_hit_tokens: 3, prompt_cache_miss_tokens: 1 }), null)
+  assert.equal(promptCacheRate(sumUsage(event.usage, { prompt_tokens: 500 })!), null)
+  const [counts] = normalizeChunk({ choices: [], usage: { prompt_cache_hit_tokens: 100, prompt_cache_miss_tokens: 400 } })
+  assert.ok(counts.type === 'usage')
+  const combined = sumUsage(event.usage, counts.usage)!
+  assert.equal(combined.prompt_tokens, 1500)
+  assert.equal(promptCacheRate(combined), 0.3)
+  assert.equal(promptCacheRate(sumUsage(event.usage, { prompt_tokens: 500, prompt_cache_hit_tokens: 100, prompt_cache_miss_tokens: 400 })!), 0.3)
 })
 
 test('backpressure on final content does not consume the SSE tail budget', async t => {

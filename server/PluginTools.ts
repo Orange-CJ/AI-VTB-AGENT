@@ -1,5 +1,5 @@
 import type { PluginArguments, PluginTool } from '../contracts/plugin'
-import type { Message, Usage } from '../contracts/index'
+import { promptCacheRate, type Message, type Usage } from '../contracts/index'
 
 const record = (x: unknown): x is Record<string, unknown> =>
   typeof x === 'object' && x !== null && !Array.isArray(x)
@@ -186,8 +186,14 @@ export class ToolRound {
 }
 
 export function sumUsage(first?: Usage, last?: Usage): Usage | undefined {
-  if (!first || !last) return first ?? last
+  if (!first && !last) return
   const usage = { ...last }
-  for (const key of Object.keys(first) as (keyof Usage)[]) usage[key] = (last[key] ?? 0) + (first[key] ?? 0)
+  if (first) for (const key of Object.keys(first) as (keyof Usage)[])
+    usage[key] = (last?.[key] ?? 0) + (first[key] ?? 0)
+  // A partial cache report cannot describe the whole tool round.
+  if (promptCacheRate(first ?? null) === null || promptCacheRate(last ?? null) === null) {
+    delete usage.prompt_cache_hit_tokens
+    delete usage.prompt_cache_miss_tokens
+  }
   return usage
 }

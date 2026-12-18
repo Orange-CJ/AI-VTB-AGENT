@@ -333,7 +333,7 @@ export class LLMStreamWorker implements StreamEngine {
       if (this.signal.aborted) return
       // Do not offer tools again. Only the final response may finish the turn or close TTS.
       for await (const next of this.runStream(continuation, { kind: 'turn', history, onTailWait })) {
-        if (next.type === 'done' && event.usage) yield { ...next, usage: sumUsage(event.usage, next.usage) }
+        if (next.type === 'done' && (event.usage || next.usage)) yield { ...next, usage: sumUsage(event.usage, next.usage) }
         else yield next
       }
       return

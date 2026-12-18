@@ -222,6 +222,9 @@ async function setupAstra(t: TestContext, rotationMs = 0) {
         await this['onLine']({ method: 'item/agentMessage/delta', params: { threadId, itemId: 'body', delta: 'o' } })
       }
       await this['onLine']({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', text: live ? 'ok' : 'warm' } } })
+      await this['onLine']({ method: 'thread/tokenUsage/updated', params: {
+        threadId, tokenUsage: { last: { inputTokens: 800, cachedInputTokens: 320, outputTokens: 3 } },
+      } })
       await this['onLine']({ method: 'turn/completed', params: { threadId, turn } })
     }
     if (!live && state.warmup === 'limit') return this['onLine']({ id, error: { message: 'usageLimitExceeded' } })
@@ -254,6 +257,9 @@ async function setupAstra(t: TestContext, rotationMs = 0) {
     for await (const event of stream) if (event.type === 'text') {
       if (!text && expected === 'ok') assert.equal(event.delta, 'o')
       text += event.delta
+    } else if (event.type === 'done') {
+      assert.equal(event.usage?.prompt_cache_hit_tokens, 320)
+      assert.equal(event.usage?.prompt_cache_miss_tokens, 480)
     }
     assert.equal(text, expected)
   }

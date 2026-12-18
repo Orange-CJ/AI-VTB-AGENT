@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { initial, budgetMs, timing } from '../contracts/index'
+import { initial, budgetMs, promptCacheRate, timing } from '../contracts/index'
 import type {
   ClientFrame,
   DemoReply,
@@ -1027,8 +1027,6 @@ export class TurnCoordinator {
             },
           })
         }
-        const hit = usage === null ? 0 : (usage.prompt_cache_hit_tokens ?? 0)
-        const miss = usage === null ? 0 : (usage.prompt_cache_miss_tokens ?? 0)
         this.emit(
           {
             type: 'metrics',
@@ -1036,7 +1034,7 @@ export class TurnCoordinator {
             firstTokenMs: firstToken === null ? null : firstToken - turn.started,
             firstTextMs: firstText === null ? null : firstText - turn.started,
             usage,
-            cacheHitRate: (hit + miss) ? hit / (hit + miss) : null,
+            cacheHitRate: promptCacheRate(usage),
             p95Ms: Object.fromEntries(
               Object.keys(budgetMs).map(key => [key, this.deps.metrics.p95(key)])
             ) as TurnMetrics['p95Ms'],
