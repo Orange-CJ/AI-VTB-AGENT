@@ -24,6 +24,7 @@ export class WorkerProcess {
     private readonly secrets: Record<string, string> = {},
     private readonly options: {
       cwd?: string
+      isolatedEnv?: boolean
       pluginJobPython?: string
       maxFrameBytes?: number
       writeTimeoutMs?: number
@@ -32,7 +33,8 @@ export class WorkerProcess {
     } = {}
   ) {}
   start(): void {
-    const env: NodeJS.ProcessEnv = { ...sanitizeChildEnv(), PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' }
+    const env: NodeJS.ProcessEnv = this.options.isolatedEnv ? {} :
+      { ...sanitizeChildEnv(), PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' }
     for (const [key, value] of Object.entries(this.secrets)) {
       if (key.toLowerCase() === 'path') {
         const existingKey = Object.keys(env).find(k => k.toLowerCase() === 'path') ?? 'PATH'

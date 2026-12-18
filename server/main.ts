@@ -33,6 +33,7 @@ import { DanmakuInputManager } from './DanmakuInputManager'
 import { BliveChatHostManager, resolveBliveChatExecutable } from './BliveChatHostManager'
 import { AuditSession } from './AuditSession'
 import { TurnCoordinator } from './TurnCoordinator'
+import { Astra, astraOptions } from './Astra'
 import { PluginHost } from './PluginHost'
 import { ExternalEvents, externalTokens } from './ExternalEvents'
 
@@ -203,10 +204,13 @@ const inputManager = new DanmakuInputManager({
 })
 metrics.readDanmakuState = () => inputManager.state
 
+const astraConfig = replay === null && llmKey ? astraOptions(process.env) : undefined
 const pluginHost = replay !== null && pluginsConfig === undefined ? null : await PluginHost.load(pluginsConfig, runtimeDirectory, {
+  astraEnabled: !!astraConfig,
   python: config.python,
   getToolBlock: () => {
     if (!llmKey) return 'no-key'
+    if (astraConfig) return 'profile'
     if (llmToolsEnabled(llmEndpoint, coordinator.currentSettings.thinking)) return undefined
     return llmToolsEnabled(llmEndpoint, 'disabled') ? 'thinking' : 'profile'
   },
@@ -224,8 +228,11 @@ const pluginHost = replay !== null && pluginsConfig === undefined ? null : await
 })
 
 if (pluginHost) tts.onGpuBusy = busy => pluginHost.pauseVision(busy)
+const astra = astraConfig && pluginHost ? new Astra(astraConfig, (pair, signal) => pluginHost.gameFrames(pair, signal),
+  name => metrics.count(name)) : undefined
 
 const coordinator: TurnCoordinator = new TurnCoordinator({
+  replyProvider: astra,
   config,
   getLlmKey: () => llmKey,
   runtimeDirectory,
@@ -274,7 +281,7 @@ hub = new StandaloneWSServer({
   modelUrl: config.modelUrl,
   demo: demoEnabled ? coordinator.handleDemo : null,
   stageState: initialStageState,
-  llmModel: config.llmModel,
+  llmModel: astraConfig && astra ? astraConfig.model + ' low / 备用 ' + config.llmModel : config.llmModel,
   onStageReady: () => writeStageReady(runtimeDirectory),
   getMemoryDirty: () => context.getDirtyPayload(),
   getOperatorStatus: () => coordinator.operatorStatus,
@@ -364,6 +371,7 @@ async function close(): Promise<void> {
       blivechatClosed,
       input,
       pluginsClosed,
+      astra && clean('astra', () => astra.close()),
     ])
     if (activeHub !== null) await clean('hub', () => activeHub.closeTransport())
     await clean('audit', () => audit.close())
@@ -406,6 +414,7 @@ try {
   context.resumePendingSummary()
   hub.setTokensReady(true)
   device.start()
+  void astra?.warm(coordinator.currentSettings.persona)
   void tts.start().catch(error => {
     metrics.setFaultSource('config_io', 'tts_start')
     console.error('tts.start', String(error))

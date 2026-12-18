@@ -1,12 +1,226 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { type ServerResponse } from 'node:http'
 import { timing } from '../contracts/index'
 import { parseRetryAfterMs } from '../server/TurnCoordinator'
+import { Astra, astraOptions, gameRoute } from '../server/Astra'
+import { WorkerProcess } from '../server/WorkerProcess'
+import { fixtureDir } from './fixtures/workspace'
 import { makeEvent } from './fixtures'
 import { writeDelta, finishStream } from './fixtures/sse'
 import { firstSentence, secondSentence, setupTurn } from './fixtures/turn'
+
+test('Astra routes chat, current game UI and changes separately', () => {
+  assert.deepEqual(['午饭吃什么', '刚才说的暗号呢', '右上角有多少金币', 'ＮＰＣ 在哪', '画面有什么变化'].map(text => gameRoute(text)),
+    [0, 0, 1, 1, 2])
+  assert.deepEqual(['我在跑步机上看直播', '背包拉链坏了找店家换吗', '我家猫叫金币', '带薪摸鱼被抓了'].map(text => gameRoute(text)),
+    [0, 0, 0, 0])
+  assert.deepEqual(['这条鱼能卖多少钱', '这块地种什么最赚钱', '我又钓上来什么了', '背包里有啥', '刚刚那条鱼怎么跑了'].map(text => gameRoute(text)),
+    [1, 1, 1, 1, 2])
+})
+
+test('Astra requires opt-in, an explicit model and literal game keywords', async t => {
+  const env = { VTUBER_ASTRA_HOME: await fixtureDir(t), VTUBER_ASTRA_MODEL: 'fixture-vision',
+    VTUBER_ASTRA_KEYWORDS: ' 星海，ＭＯＯＮ, a+b, ' }
+  assert.equal(astraOptions(env), undefined)
+  const opts = astraOptions({ ...env, VTUBER_ASTRA_ENABLED: '1' })!
+  assert.equal(opts.model, 'fixture-vision')
+  assert.equal(gameRoute('星海怎么样'), 0)
+  assert.deepEqual(['星海怎么样', 'Moon', 'a+b', 'aaab', '画面里金币从多少变到多少'].map(s =>
+    gameRoute(s, opts.keywords)), [1, 1, 1, 0, 2])
+})
+
+test('Astra rejects relative, active, nested and configured homes before spawning', async t => {
+  const active = await fixtureDir(t), other = await fixtureDir(t)
+  const nested = join(active, 'child')
+  await mkdir(nested)
+  await writeFile(join(other, 'config.toml'), '')
+  const previous = process.env.CODEX_HOME
+  t.after(() => {
+    if (previous === undefined) delete process.env.CODEX_HOME
+    else process.env.CODEX_HOME = previous
+  })
+  process.env.CODEX_HOME = active
+  const start = t.mock.method(WorkerProcess.prototype, 'start', () => { throw Error('unexpected spawn') })
+  for (const home of ['.', active, nested, other, join(active, 'missing')]) {
+    const metrics: string[] = []
+    await new Astra({ home, model: 'fixture-vision', keywords: [] }, async () => null, key => metrics.push(key)).warm('host')
+    assert.deepEqual(metrics, ['astra.unavailable'])
+  }
+  assert.equal(start.mock.callCount(), 0)
+})
+
+async function setupAstra(t: TestContext, rotationMs = 0) {
+  const home = await fixtureDir(t)
+  const start = t.mock.method(WorkerProcess.prototype, 'start', () => {})
+  const close = t.mock.method(WorkerProcess.prototype, 'close')
+  let now = 0, threads = 0
+  const state = { scene: 'farm', fail: false, holdUnsubscribe: '', warmup: 'normal' as 'normal' | 'interleave' | 'limit' }
+  let resumeUnsubscribe: (() => Promise<void>) | undefined
+  let resumeWarmup: (() => Promise<void>) | undefined
+  const calls: [string, number, number][] = [], metrics: string[] = []
+  t.mock.method(WorkerProcess.prototype, 'send', async function (this: WorkerProcess, msg: {
+    id: number; method: string; params: { model: string; threadId: string; input: { text: string }[] }
+  }) {
+    const { id, method, params } = msg
+    const reply = (result: object) => this['onLine']({ id, result })
+    if (method === 'initialized') return
+    if (method === 'account/read') return reply({ account: { type: 'chatgpt' } })
+    if (method === 'thread/start') {
+      assert.equal(params.model, 'fixture-vision')
+      now += rotationMs
+      return reply({ model: params.model, thread: { id: String(++threads) } })
+    }
+    if (method === 'thread/unsubscribe') {
+      if (params.threadId === '2') now += rotationMs
+      if (params.threadId === state.holdUnsubscribe) {
+        resumeUnsubscribe = () => reply({})
+        return
+      }
+    }
+    if (method !== 'turn/start') return reply({})
+    assert.equal(params.model, 'fixture-vision')
+    if (state.fail) return this['onLine']({ id, error: { message: 'transport failure' } })
+    const { threadId, input } = params
+    const live = input[0].text.startsWith('{')
+    if (live) calls.push([threadId, input.length - 1, JSON.parse(input[0].text).frames])
+    else assert.equal(input.length, 1)
+    const turn = { id: String(id), status: 'completed' }
+    const finish = async () => {
+      if (live) {
+        const item = { type: 'agentMessage', id: 'body' }
+        await this['onLine']({ method: 'item/started', params: { threadId, item: { ...item, id: 'note', phase: 'commentary' } } })
+        await this['onLine']({ method: 'item/agentMessage/delta', params: { threadId, itemId: 'note', delta: 'ignored' } })
+        await this['onLine']({ method: 'item/started', params: { threadId, item } })
+        await this['onLine']({ method: 'item/agentMessage/delta', params: { threadId, itemId: 'body', delta: 'o' } })
+      }
+      await this['onLine']({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', text: live ? 'ok' : 'warm' } } })
+      await this['onLine']({ method: 'turn/completed', params: { threadId, turn } })
+    }
+    if (!live && state.warmup === 'limit') return this['onLine']({ id, error: { message: 'usageLimitExceeded' } })
+    if (!live && state.warmup === 'interleave') {
+      resumeWarmup = async () => {
+        await reply({ turn })
+        await finish()
+      }
+      return
+    }
+    await reply({ turn })
+    // Reply to the newer RPC first, then stream the spare while both thread routes are active.
+    if (live && resumeWarmup) {
+      await resumeWarmup()
+      resumeWarmup = undefined
+    }
+    await finish()
+  })
+  const astra = new Astra({ home, model: 'fixture-vision', keywords: [] }, async () => {
+    const captured = now - 350
+    return { scene: state.scene, images: ['jpeg'], valid: () => now - captured < 750 }
+  }, key => metrics.push(key))
+  t.after(() => astra.close())
+  await astra.warm('host')
+  const turn = async (persona = 'host', expected = state.fail ? 'backup' : 'ok') => {
+    const stream = astra.stream([{ role: 'system', content: persona }], '画面', new AbortController().signal,
+      () => {}, { async *stream() { yield { type: 'text', delta: 'backup' } } }, () => {})
+    let text = ''
+    for await (const event of stream) if (event.type === 'text') {
+      if (!text && expected === 'ok') assert.equal(event.delta, 'o')
+      text += event.delta
+    }
+    assert.equal(text, expected)
+  }
+  return { astra, state, turn, start, close, calls, metrics, get resumeUnsubscribe() { return resumeUnsubscribe } }
+}
+
+test('Astra shutdown during rotation cannot start a fallback request', async t => {
+  const fixture = await setupAstra(t)
+  await fixture.turn()
+  fixture.state.scene = 'new'
+  fixture.state.holdUnsubscribe = '2'
+  const pending = fixture.turn('host', '')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(fixture.resumeUnsubscribe)
+  await fixture.astra.close()
+  await pending
+  assert.equal(fixture.calls.length, 1)
+})
+
+test('Astra drops a frame expiring during lane rotation without losing either lane or tripping cooldown', async t => {
+  const { state, turn, start, close, calls, metrics } = await setupAstra(t, 400)
+  await turn()
+  await new Promise(resolve => setImmediate(resolve))
+  state.scene = 'mine'
+  await turn()
+  await turn()
+  assert.deepEqual(calls, [['2', 1, 1], ['1', 0, 0], ['3', 1, 1]])
+  assert.deepEqual(metrics.filter(key => key.startsWith('astra.frames.')), ['astra.frames.1', 'astra.frames.0', 'astra.frames.1'])
+  // The discarded image did not consume one of the ten turns on thread 3.
+  for (let i = 0; i < 9; i++) await turn()
+  await turn()
+  await new Promise(resolve => setImmediate(resolve))
+  state.scene = 'beach'
+  await turn()
+  assert.deepEqual(calls.slice(-3), [['3', 1, 1], ['4', 1, 1], ['5', 1, 1]])
+  assert.equal(metrics.filter(k => k === 'astra.scene.warm').length, 3)
+  assert.ok(!metrics.includes('astra.scene.cold'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(close.mock.callCount(), 0)
+  state.fail = true
+  await turn()
+  await turn()
+  assert.equal(metrics.at(-1), 'astra.unavailable')
+  assert.equal(close.mock.callCount(), 1)
+  assert.equal(start.mock.callCount(), 1)
+})
+
+test('Astra cannot reclaim a spare while a persona change is unsubscribing it', async t => {
+  const fixture = await setupAstra(t)
+  const { state, turn, calls, metrics } = fixture
+  await turn()
+  await new Promise(resolve => setImmediate(resolve))
+  state.holdUnsubscribe = '3'
+  await turn('guest')
+  assert.ok(fixture.resumeUnsubscribe)
+  await turn('host')
+  await fixture.resumeUnsubscribe()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls.map(([id]) => id), ['2', '4', '5'])
+  assert.equal(metrics.filter(k => k === 'astra.scene.cold').length, 2)
+})
+
+test('Astra routes a delayed warmup separately and reuses it only after completion', async t => {
+  const { state, turn, calls, metrics } = await setupAstra(t)
+  state.warmup = 'interleave'
+  await turn()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(!metrics.includes('astra.spare.ready'))
+  state.warmup = 'normal'
+  await turn()
+  assert.ok(metrics.includes('astra.spare.ready'))
+  state.scene = 'mine'
+  await turn()
+  assert.deepEqual(calls.map(([id]) => id), ['2', '2', '3'])
+  assert.ok(metrics.includes('astra.scene.warm'))
+})
+
+test('Astra backs off on a background warmup limit without losing the finished reply', async t => {
+  const { state, turn, start, calls, metrics } = await setupAstra(t)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  state.warmup = 'limit'
+  await turn()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(metrics.at(-1), 'astra.spare.failed')
+  now += 299_999
+  await turn('host', 'backup')
+  await turn('host', 'backup')
+  assert.equal(metrics.at(-1), 'astra.quota')
+  assert.equal(calls.length, 1)
+  assert.equal(start.mock.callCount(), 1)
+})
 
 for (const status of [401, 403, 429, '401', '429']) {
   test(`M21 stream HTTP status overrides business code for turn policy ${typeof status} ${status}`, async t => {

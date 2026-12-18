@@ -14,13 +14,14 @@ import type {
   ServerPayloads,
   Settings,
   StageSync,
+  StreamEvent,
   TurnMetrics,
 } from '../contracts/index'
 import type { Config } from './config'
 import { OperatorCommands, type OperatorDeps } from './OperatorCommands'
 import type { Metrics } from './Metrics'
 import type { ContextManager, PromptSources } from './ContextManager'
-import { LLMStreamWorker, type LlmEndpoint } from './LLMStreamWorker'
+import { LLMStreamWorker, type LlmEndpoint, type RequestTrace } from './LLMStreamWorker'
 import { makeLlmEndpoint, llmToolsEnabled, llmApiKey } from './LlmEndpoint'
 import { ContentSafetyFilter } from './ContentSafety'
 import { SentenceStream } from './SentenceStream'
@@ -32,7 +33,7 @@ import { priority, type Decision, type Window } from './Window'
 import { ReplyQueue } from './ReplyQueue'
 import type { StandaloneWSServer } from './StandaloneWSServer'
 import type { PluginHost } from './PluginHost'
-import type { SentenceEngine } from './types'
+import type { Prompt, SentenceEngine, StreamEngine } from './types'
 import { normalizeEventId, viewerKind } from './types'
 
 export { parseRetryAfterMs } from './retryAfter'
@@ -65,7 +66,16 @@ interface LocalPlayback {
   emotion: EmotionTag
 }
 
+// External reply providers get text-only fallback, without model tool grants.
+interface ReplyProvider {
+  readonly firstClauseChars: number
+  invalidate(): void
+  stream(prompt: Prompt, selectedText: string | undefined, signal: AbortSignal,
+    trace: (event: RequestTrace) => void, fallback: StreamEngine, tail: (reason: string) => void): AsyncIterable<StreamEvent>
+}
+
 export interface CoordinatorDeps extends OperatorDeps {
+  replyProvider?: ReplyProvider
   config: Config
   metrics: Metrics
   context: ContextManager
@@ -138,9 +148,11 @@ export class TurnCoordinator {
         deps.tts.ready && deps.device.ready && deps.voices.includes(voice),
       preview: voice => this.playLocal(randomUUID(), '你好，这是当前音色的试听。', voice, 'neutral'),
       memoryChanged: op => {
+        this.deps.replyProvider?.invalidate()
         if (this.active?.promptSources?.invalidatedBy(op)) this.invalidatePrompt()
       },
       settingsChanged: () => {
+        this.deps.replyProvider?.invalidate()
         this.lastActivityAt = performance.now()
         this.resetIdleTimer()
       },
@@ -548,6 +560,7 @@ export class TurnCoordinator {
     const windowRemoved = this.window?.revoke?.(rawIds, id => this.stopFiller(id, 'operator')) ?? 0
     const queueRemoved = this.queue.revoke(idSet)
     const historyRemoved = this.deps.context.revoke(idSet)
+    this.deps.replyProvider?.invalidate()
     let activeRemoved = 0
     const context = this.active?.promptSources
     const stale = context && (context.unattributedSummary || [...idSet].some(id => context.events.has(id)))
@@ -697,14 +710,16 @@ export class TurnCoordinator {
     this.active = turn
     const emotion = decision.priority >= 3 ? 'happy' : 'neutral'
     const fastFirstClause = Boolean(this.deps.tts.segmentText) && this.deps.config.ttsPlaybackMode !== 'sentence'
+    const shortOpening = fastFirstClause ? this.deps.replyProvider?.firstClauseChars : undefined
     const sentences = new SentenceStream(
       decision.id,
       emotion,
-      initial.minSentenceChars,
+      shortOpening ?? initial.minSentenceChars,
       initial.maxSentenceChars,
       false,
       {
         firstClauseWeakCut: fastFirstClause,
+        firstClauseWeakMinChars: shortOpening,
         firstSentenceGraceMs: fastFirstClause && this.deps.config.ttsPlaybackMode === 'adaptive'
           ? initial.firstSentenceGraceMs : undefined,
       }
@@ -846,7 +861,8 @@ export class TurnCoordinator {
       const plugins = decision.proactive ? null : this.deps.plugins
       const references = plugins ? await plugins.references(decision.selected, modelAbort.signal) : undefined
       if (modelAbort.signal.aborted) return
-      const tools = plugins && llmToolsEnabled(this.llmEndpoint, snapshot.thinking) ? plugins.modelTools() : []
+      const { replyProvider } = this.deps
+      const tools = !replyProvider && plugins && llmToolsEnabled(this.llmEndpoint, snapshot.thinking) ? plugins.modelTools() : []
       const prompt = this.deps.context.assemble(
         decision.selected,
         others,
@@ -858,38 +874,37 @@ export class TurnCoordinator {
         }
       )
       let continuing = false
-      const worker = new LLMStreamWorker(
-        key,
-        snapshot,
-        modelAbort.signal,
-        this.llmEndpoint,
-        event => {
-          const now = performance.now()
-          watchdog.trace(event, now)
-          if (event.type === 'response_progress') return
-          if (event.type === 'tool_tail') {
-            continuing = true
-          } else if (event.type === 'response_headers' && (!tools.length || continuing)) {
-            // Only tool selection can still issue a new request after receiving headers.
-            turn.promptSources = undefined
-          } else if (event.type === 'content_finished') {
-            turn.tailAbort = modelAbort
-            turn.promptSources = undefined
-            watchdog.stop()
-          }
-          this.deps.observe('llm', { ...event, id: decision.id, elapsedMs: Math.round(now - turn.started) })
-        },
-        tools
-      )
+      const trace = (event: RequestTrace) => {
+        const now = performance.now()
+        watchdog.trace(event, now)
+        if (event.type === 'response_progress') return
+        if (event.type === 'tool_tail') {
+          continuing = true
+        } else if (event.type === 'response_headers' && (!tools.length || continuing)) {
+          // Only tool selection can still issue a new request after receiving headers.
+          turn.promptSources = undefined
+        } else if (event.type === 'content_finished') {
+          turn.tailAbort = modelAbort
+          turn.promptSources = undefined
+          watchdog.stop()
+        }
+        this.deps.observe('llm', { ...event, id: decision.id, elapsedMs: Math.round(now - turn.started) })
+      }
+      const worker = new LLMStreamWorker(key, snapshot, modelAbort.signal, this.llmEndpoint, trace, tools)
       this.requestPhase = 'requesting'
       // Drain audio while the provider sends usage or an error. Only the terminal
       // stream result can commit history, award reply credit or publish speak_done.
-      for await (const event of worker.stream(prompt, reason => {
+      const tail = (reason: string) => {
         audioFinished = finishAudio(reason === 'stop').catch(error => {
           failAudio(error)
           return false
         })
-      })) {
+      }
+      const selectedText = replyProvider && !decision.proactive && ['chat', 'sc'].includes(viewerKind(decision.selected))
+        ? decision.selected.text : undefined
+      const stream = replyProvider ? replyProvider.stream(prompt, selectedText, modelAbort.signal, trace, worker, tail)
+        : worker.stream(prompt, tail)
+      for await (const event of stream) {
         if (modelAbort.signal.aborted) break
         if (event.type === 'text' || event.type === 'reasoning') {
           if (watchdog.firstToken === null) this.requestPhase = 'receiving'
@@ -956,6 +971,7 @@ export class TurnCoordinator {
         }
         const completed = ending === 'done' || text.clamped
         const ok = completed && !playback.stopped && !text.midTurnBlocked && audioError === null && deviceEndedOk
+        if (!ok || text.blocked || turn.revoked || text.clamped) this.deps.replyProvider?.invalidate()
         if (!ok && ending === 'done') ending = 'truncated'
         const requeuePaid = retryPaid()
         const said = playback.confirmedText(pipeline)
