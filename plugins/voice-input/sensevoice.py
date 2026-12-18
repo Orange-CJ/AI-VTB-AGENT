@@ -1,7 +1,13 @@
-"""Optional CPU recognizer for a single, completed push-to-talk recording."""
+"""Optional CPU recognizer for push-to-talk and background listening."""
 import hashlib
+import unicodedata
 
 import numpy as np
+
+RATE = 16000
+WINDOW = 512
+PRE_ROLL = 3200  # 200 ms
+MAX_SPEECH = 8 * RATE
 
 
 # Validate the tested export before handing model files to native code.
@@ -46,7 +52,8 @@ class SenseVoice:
             model=str(folder / 'model.int8.onnx'), tokens=str(folder / 'tokens.txt'),
             num_threads=2, language='zh', use_itn=False, provider='cpu')
         config = sh.VadModelConfig()
-        config.silero_vad.model = str(folder / 'silero_vad.onnx')
+        self.vad_path = str(folder / 'silero_vad.onnx')
+        config.silero_vad.model = self.vad_path
         config.silero_vad.min_silence_duration = 0.45
         config.silero_vad.min_speech_duration = 0.25
         self.vad = sh.VoiceActivityDetector(config, buffer_size_in_seconds=35)
@@ -71,7 +78,92 @@ class SenseVoice:
         audio = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768
         if not audio.size or not self.has_speech(audio):
             return ''
+        return self.decode(trim_silence(audio))
+
+    def decode(self, audio):
         stream = self.recognizer.create_stream()
-        stream.accept_waveform(16000, trim_silence(audio))
+        stream.accept_waveform(RATE, audio)
         self.recognizer.decode_stream(stream)
         return ' '.join(stream.result.text.split())[:256]
+
+    def listener(self):
+        return Listener(self.vad_path)
+
+    def decode_listening(self, audio):
+        text = self.decode(audio)
+        chars = ''.join(c for c in unicodedata.normalize('NFKC', text) if c.isalnum())
+        if len(chars) > 1 or (len(chars) == 1 and chars in '好对行嗯不是有没来停等啊哦喂走别能要'):
+            return text
+        return ''
+
+
+def useful_speech(audio):
+    # Screen steady sounds on the detected interval, excluding extra pre-roll.
+    if len(audio) < 320 or np.mean(audio ** 2) < 10 ** (-55 / 10):
+        return False
+    frames = audio[:len(audio) // 320 * 320].reshape(-1, 320)
+    energy = 10 * np.log10(1e-10 + np.mean(frames ** 2, axis=1))
+    low, high = np.percentile(energy, [10, 90])
+    return high - low >= 6
+
+
+class Listener:
+    """One capture epoch at a time. All offsets are 16 kHz sample positions."""
+
+    def __init__(self, path):
+        import sherpa_onnx as sh
+        config = sh.VadModelConfig()
+        vad = config.silero_vad
+        vad.model = path
+        vad.threshold = 0.65
+        vad.min_silence_duration = 0.25
+        vad.min_speech_duration = 0.16
+        vad.max_speech_duration = 10
+        self.vad = sh.VoiceActivityDetector(config, buffer_size_in_seconds=12)
+        self.reset()
+
+    def reset(self):
+        self.vad.reset()
+        self.audio = np.empty(0, dtype=np.float32)
+        self.origin = self.offset = self.cursor = self.last_end = 0
+        self.detected = None
+
+    def feed(self, pcm, captured):
+        # Keep the incomplete 512-sample window across 100 ms WASAPI blocks.
+        block = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768
+        self.audio = np.concatenate((self.audio, block))
+        end = self.offset + len(self.audio)
+        while self.cursor + WINDOW <= end:
+            pos = self.cursor - self.offset
+            self.vad.accept_waveform(self.audio[pos:pos + WINDOW])
+            self.cursor += WINDOW
+            if self.vad.is_speech_detected() and self.detected is None:
+                self.detected = self.cursor
+            # Silero's max_speech_duration alone does not force an endpoint.
+            force = self.detected is not None and self.cursor - self.detected >= MAX_SPEECH
+            if force:
+                self.vad.flush()
+            while not self.vad.empty():
+                segment = self.vad.front
+                start = self.origin + segment.start
+                stop = start + len(segment.samples)
+                self.vad.pop()
+                self.detected = None
+                if not self.offset <= start < stop <= self.cursor:
+                    raise RuntimeError('invalid VAD interval')
+                # Restrict the pre-roll, never the detected speech itself.
+                cut = min(start, max(self.last_end, start - PRE_ROLL, self.offset))
+                self.last_end = max(self.last_end, stop)
+                if useful_speech(self.audio[start - self.offset:stop - self.offset]):
+                    ended = captured - (end - stop) / RATE
+                    yield start, stop, ended, self.audio[cut - self.offset:stop - self.offset].copy()
+            if force:
+                self.vad.reset()
+                self.origin = self.cursor
+                self.detected = None
+            elif not self.vad.is_speech_detected():
+                self.detected = None
+        # Trim in batches to bound history even when the microphone stays open for hours.
+        if len(self.audio) > 12 * RATE:
+            self.audio = self.audio[2 * RATE:]
+            self.offset += 2 * RATE

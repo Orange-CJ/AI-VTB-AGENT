@@ -199,6 +199,50 @@ class VoiceInputTest(unittest.TestCase):
             self.assertTrue(result['error'])
             self.assertIsNone(v.capture_thread)
 
+    def test_listener_forces_endpoints_across_sliding_buffer(self):
+        sv = self.sensevoice
+        listener = object.__new__(sv.Listener)
+        vad = listener.vad = MagicMock()
+        listener.reset()
+        vad.is_speech_detected.return_value = True
+        vad.empty.return_value = True
+        # Only flush emits a segment, starting at the detector's local origin.
+        span = 8 * sv.RATE + sv.WINDOW
+        vad.front.start, vad.front.samples = 0, range(span)
+        vad.flush.side_effect = lambda: setattr(vad.empty, 'return_value', False)
+        vad.pop.side_effect = lambda: setattr(vad.empty, 'return_value', True)
+        # Distinct amplitudes expose a stale slice even if it has the right length.
+        levels = np.zeros(170, dtype='<i2')
+        levels[1::2] = np.arange(8000, 8085)
+        block = np.repeat(levels, 1600)
+        segments = []
+        for i in range(0, len(block), 1600):
+            segments.extend(listener.feed(block[i:i + 1600].tobytes(), (i + 1600) / sv.RATE))
+            self.assertLessEqual(len(listener.audio), 12 * sv.RATE)
+        self.assertEqual(vad.flush.call_count, 2)
+        self.assertEqual([(s, e) for s, e, _, _ in segments], [(0, span), (span, 2 * span)])
+        for start, stop, ended, audio in segments:
+            self.assertAlmostEqual(ended, stop / sv.RATE)
+            np.testing.assert_array_equal(audio, block[start:stop] / 32768)
+
+    def test_listener_overlapping_segments_keep_detected_samples(self):
+        listener = object.__new__(self.sensevoice.Listener)
+        vad = listener.vad = MagicMock()
+        listener.reset()
+        vad.is_speech_detected.return_value = False
+        vad.empty.side_effect = [True, False, True, True]
+        vad.front.start, vad.front.samples = 64, range(960)
+        listener.last_end = 1024
+        block = np.repeat([0, 6000, 0, 0, 0], 320).astype('<i2')
+        [(start, stop, _, audio)] = listener.feed(block.tobytes(), 0.1)
+        np.testing.assert_array_equal(audio, block[start:stop] / 32768)
+
+    def test_listen_filters_steady_noise_and_preserves_short_answers(self):
+        self.assertFalse(self.sensevoice.useful_speech(np.full(8000, 0.1)))
+        model = object.__new__(self.sensevoice.SenseVoice)
+        model.decode = MagicMock(side_effect=['。', '啦。', '好。', '等一下'])
+        self.assertEqual([model.decode_listening(None) for _ in range(4)], ['', '', '好。', '等一下'])
+
     def test_capture_lease_and_finalization_deadline_are_independent(self):
         v = self.voice
         v.state, v.session, v.mode = 'capturing', self.session, 'talk'
