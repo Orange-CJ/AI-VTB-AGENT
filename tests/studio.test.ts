@@ -16,7 +16,7 @@ import { ModelPanel } from '../web/src/panels/ModelPanel'
 import { QueuePanel } from '../web/src/panels/QueuePanel'
 import { isPluginSnapshot, PluginCard } from '../web/src/panels/PluginsPanel'
 import { pluginViews } from '../web/src/panels/pluginViews'
-import { isVoiceStatus } from '../web/src/panels/pluginViews/VoiceInputView'
+import { isVoiceStatus, VoiceInputView } from '../web/src/panels/pluginViews/VoiceInputView'
 import { RoutingPanel } from '../web/src/panels/RoutingPanel'
 import { ThinkingPanel } from '../web/src/panels/ThinkingPanel'
 import type { PanelContext } from '../web/src/panels/shared'
@@ -170,6 +170,10 @@ test('plugin cards show grants and bounded failure details, with no start action
   }))
   assert.match(markup, /启用语音识别.*麦克风与对话/)
   assert.doesNotMatch(markup, /被动匹配|模型主动查询/)
+  const loading = renderToStaticMarkup(createElement(VoiceInputView, {
+    plugin: voiceData.plugins[0], locked: false, callAdmin: async () => assert.fail(),
+  }))
+  assert.match(loading, /<option[^>]*selected=""[^>]*>正在检查识别引擎/)
   const status = { state: 'ready', devices: [{ index: 0, name: 'mic' }], message: '', preview: '', muted: false, senseVoiceError: '' }
   assert.ok(isVoiceStatus(status))
   assert.ok(isVoiceStatus({ ...status, senseVoiceError: '未安装 SenseVoice' }))

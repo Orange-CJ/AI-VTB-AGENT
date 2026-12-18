@@ -121,6 +121,7 @@ export function VoiceInputView({ locked, callAdmin }: PluginAdminViewProps) {
   }, [request, end])
 
   const state = status?.state ?? 'loading'
+  const enginePending = state === 'loading' || state === 'error'
   const active = state === 'capturing'
   const frozen = holding || locked || state !== 'ready'
   return <StudioCard title="麦克风与对话" icon={<Mic />} badge={
@@ -137,8 +138,9 @@ export function VoiceInputView({ locked, callAdmin }: PluginAdminViewProps) {
       { value: 'listen', label: '仅监听', disabled: frozen },
     ]} />
     {mode === 'talk' ? <>
-      <StudioSelect aria-label="按键识别引擎" value={engine} disabled={frozen || !!status?.senseVoiceError}
+      <StudioSelect aria-label="按键识别引擎" value={enginePending ? '' : engine} disabled={frozen || !!status?.senseVoiceError}
         onChange={event => setPreferred(event.currentTarget.value === 'vosk' ? 'vosk' : 'sensevoice')}>
+        {enginePending && <option value="">{state === 'loading' ? '正在检查识别引擎…' : '识别引擎不可用'}</option>}
         <option value="sensevoice" disabled={!!status?.senseVoiceError}>SenseVoice Small · INT8 + VAD</option>
         <option value="vosk">Vosk Small · 流式</option>
       </StudioSelect>
