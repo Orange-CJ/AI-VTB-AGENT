@@ -15,7 +15,7 @@ type Status = {
   state: keyof typeof states; message: string; preview: string; muted: boolean; devices: Input[]; senseVoiceError: string
 }
 type Outcome = 'ok' | 'failed' | 'ended' | 'stale'
-type Capture = { session: string; mode: Mode; opened: Promise<Outcome>; ending: boolean }
+type Capture = { session: string; mode: Mode; opened: Promise<Outcome>; ending: false | 'pending' | 'unconfirmed' }
 
 export function isVoiceStatus(data: unknown): data is Status {
   if (!data || typeof data !== 'object') return false
@@ -33,7 +33,7 @@ export function VoiceInputView({ locked, callAdmin, visible = true }: PluginAdmi
   const [mode, setMode] = useState<Mode>('talk')
   const [preferred, setPreferred] = useState<Record<Mode, Engine>>({ talk: 'sensevoice', listen: 'sensevoice' })
   const [error, setError] = useState('')
-  const [phase, setPhase] = useState<'idle' | 'held' | 'stopping'>('idle')
+  const [phase, setPhase] = useState<'idle' | 'held' | 'stopping' | 'unconfirmed'>('idle')
   const holding = phase !== 'idle'
   const polling = visible || holding
   const current = useRef<Capture | null>(null)
@@ -54,25 +54,38 @@ export function VoiceInputView({ locked, callAdmin, visible = true }: PluginAdmi
       return ended ? 'ended' : 'failed'
     }
     setStatus(result.data)
+    if (action === 'status' && current.current?.ending === 'unconfirmed' && result.data.state === 'ready') {
+      current.current = null
+      setError('')
+      setPhase('idle')
+    }
     return 'ok'
   }, [callAdmin])
 
   const end = useCallback((action: 'finish' | 'cancel' | 'refresh') => {
     const capture = current.current
-    if (!capture || capture.ending) return
+    if (!capture || capture.ending === 'pending') return
     // Keep the slot occupied so polling cannot supersede the release.
-    capture.ending = true
+    if (capture.ending === 'unconfirmed') setError('')
+    capture.ending = 'pending'
     setPhase('stopping')
     // A fast release must not overtake begin on a second HTTP connection.
     void capture.opened.then(async opened => {
       if (action !== 'refresh' && opened !== 'ended') {
         const result = await request(opened === 'ok' ? action : 'cancel', { session: capture.session })
+        if (capture.mode === 'listen' && result === 'failed') {
+          // Keep the stop control, but never renew a lease the operator tried to cancel.
+          capture.ending = 'unconfirmed'
+          setPhase('unconfirmed')
+          return
+        }
         if (result !== 'ended') return
       }
       // Keep device choices visible and block duplicate releases while refreshing.
       setStatus(previous => previous && { ...previous, state: 'closing', message: '', preview: '' })
       await request('status')
     }).finally(() => {
+      if (capture.ending === 'unconfirmed') return
       current.current = null
       setPhase('idle')
     })
@@ -84,7 +97,7 @@ export function VoiceInputView({ locked, callAdmin, visible = true }: PluginAdmi
     setPhase('held')
     const session = crypto.randomUUID()
     const opened = request('begin', { session, device, mode, engine })
-    const capture = { session, mode, opened, ending: false }
+    const capture: Capture = { session, mode, opened, ending: false }
     current.current = capture
     void opened.then(result => {
       if (result !== 'ok' && current.current === capture) end('cancel')
@@ -106,7 +119,7 @@ export function VoiceInputView({ locked, callAdmin, visible = true }: PluginAdmi
     let timer: number
     async function poll() {
       const capture = current.current
-      if (capture) {
+      if (capture && capture.ending !== 'unconfirmed') {
         if (await capture.opened === 'ok' && current.current === capture && !capture.ending && !disposed) {
           const result = await request('pulse', { session: capture.session })
           if (current.current === capture && !capture.ending && !disposed) {
@@ -141,11 +154,12 @@ export function VoiceInputView({ locked, callAdmin, visible = true }: PluginAdmi
   const header = holding && mode === 'listen' && document.getElementById('studio-listen-status')
   const monitor = header && createPortal(<div className="studio-replies">
     <Mic size={15} aria-hidden="true" />
-    <span role="status"><StatusPill tone="warn" pulse={active && !status?.muted && phase === 'held'}
-      label={phase === 'stopping' ? '正在停止监听' : !active ? '正在打开麦克风' :
+    <span role={phase === 'unconfirmed' ? 'alert' : 'status'}><StatusPill tone={phase === 'unconfirmed' ? 'err' : 'warn'}
+      pulse={active && !status?.muted && phase === 'held'}
+      label={phase === 'unconfirmed' ? '停止失败，麦克风可能仍在采集' : phase === 'stopping' ? '正在停止监听' : !active ? '正在打开麦克风' :
         status?.muted ? '语音监听 · 回放避让中' : '语音监听中'} /></span>
     <button type="button" className="reply-toggle" disabled={phase === 'stopping'}
-      onClick={() => end('cancel')}>停止监听</button>
+      onClick={() => end('cancel')}>{phase === 'unconfirmed' ? '重试停止' : '停止监听'}</button>
   </div>, header)
   if (!visible) return monitor || null
   return <>{monitor}<StudioCard title="麦克风与对话" icon={<Mic />} badge={
