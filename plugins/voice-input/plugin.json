@@ -1,0 +1,10 @@
+{
+  "id": "voice-input",
+  "apiVersion": 1,
+  "entry": "index.py",
+  "permissions": ["chat.publish", "context.provide", "admin.provide"],
+  "admin": {
+    "ui": "voice-input",
+    "actions": ["status", "begin", "pulse", "finish", "cancel"]
+  }
+}
