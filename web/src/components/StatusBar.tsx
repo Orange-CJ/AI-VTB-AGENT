@@ -1,10 +1,13 @@
 import { useSyncExternalStore } from 'react'
 import { AlertTriangle, Moon, PanelRightClose, PanelRightOpen, RefreshCw, Smile, Square, Sun, Volume2 } from 'lucide-react'
+import type { Bus } from '../bus'
 import type { TelemetryStore } from '../state/telemetryStore'
 import { llmLabels } from '../state/diagnostics'
 import { cn, StatusPill, StudioButton } from '../ui/primitives'
+import { CueTori } from './CueTori'
 
 export interface StatusBarProps {
+  bus: Bus
   store: TelemetryStore
   desktopControl?: boolean
   drawerCollapsed?: boolean
@@ -13,7 +16,7 @@ export interface StatusBarProps {
   onTheme: () => void
 }
 
-export function StatusBar({ store, desktopControl, drawerCollapsed, onToggleDrawer, dark, onTheme }: StatusBarProps) {
+export function StatusBar({ bus, store, desktopControl, drawerCollapsed, onToggleDrawer, dark, onTheme }: StatusBarProps) {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   const live = state.operator
   const blocked = live?.llm === 'no_key' || live?.llm === 'auth_failed'
@@ -22,10 +25,7 @@ export function StatusBar({ store, desktopControl, drawerCollapsed, onToggleDraw
   return (
     <header className={cn('studio-header', !desktopControl && 'floating-header', !onToggleDrawer && !desktopControl && 'viewer-header')}>
       <div className="studio-bar">
-        <div className="studio-brand">
-          <span className="studio-mark" aria-hidden="true"><i /><i /><i /><i /></span>
-          <span>Live2D Studio</span>
-        </div>
+        <CueTori bus={bus} />
         <button data-theme-toggle type="button" title={dark ? '切换浅色主题' : '切换深色主题'} onClick={onTheme}>
           {dark ? <Sun /> : <Moon />}
         </button>

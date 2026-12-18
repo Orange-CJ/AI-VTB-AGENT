@@ -114,7 +114,7 @@ export async function exchangeVerifiedSession({
     const timeoutMs = Math.min(800, remaining())
     if (timeoutMs <= 0) break
     const probe = await probeKernelHealth(fetchFn, origin, { nonce, timeoutMs })
-    if (probe.status === 'foreign') throw new Error(`端口 ${port} 已被其他非 Live2D 服务占用。`)
+    if (probe.status === 'foreign') throw new Error(`端口 ${port} 已被其他服务占用，无法连接 CueTori 内核。`)
     if (probe.status === 'ready') {
       for (const file of files) {
         if (isKernelExited() || remaining() <= 0) break

@@ -1,6 +1,13 @@
-# AI-VTB-AGENT
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/cuetori-dark.svg">
+    <img src="docs/brand/cuetori.svg" width="224" alt="CueTori">
+  </picture>
+</h1>
 
-想让自己的 Live2D 角色在 B 站直播间跟观众聊天？这个项目就是用来做这件事的。
+<p align="center"><strong>Every message is a cue.</strong></p>
+
+**CueTori** 让你的 Live2D 角色在 B 站直播间跟观众聊天。
 
 比如，直播间里有人问「今天打算玩什么？」这条弹幕被选中后，程序会把问题交给你选的大语言模型，再用本机的 CosyVoice3 把回复念出来。角色会跟着声音动嘴、切换表情，画面上也可以显示字幕。
 
@@ -8,7 +15,7 @@
 
 **项目免费，运行在 Windows 上，目前是早期开发版本。** 仓库提供源码，想先跑测试，装好 Node.js 就可以了。想让角色开口，还需要自己编译语音程序，准备模型权重和有权使用的音色。建议先听到第一句话，再接入自己的 Live2D 角色和直播间。
 
-[安装与运行指南](docs/USAGE.zh-CN.md) · [常见问题](docs/DIAGNOSTICS.zh-CN.md) · [实验性功能](#实验性功能) · [文档索引](#文档索引)
+[安装与运行指南](docs/USAGE.zh-CN.md) · [更名与兼容性](docs/USAGE.zh-CN.md#更名与兼容性) · [常见问题](docs/DIAGNOSTICS.zh-CN.md) · [实验性功能](#实验性功能) · [文档索引](#文档索引)
 
 ## 运行环境与硬件要求
 
@@ -87,7 +94,7 @@ node tools/accept.mjs tts --config config.local.json --text "晚上好呀，听�
 
 ## 反馈硬件兼容性
 
-欢迎[填写硬件兼容性反馈表](https://github.com/Orange-CJ/AI-VTB-AGENT/issues/new?template=hardware-compatibility.yml)，尤其是使用 RTX 30 系、40 系或 6 GB 显卡的朋友。编译失败、只试听过一句或已经用 OBS 连续录制，都可以反馈。也可以先[查看已有反馈](https://github.com/Orange-CJ/AI-VTB-AGENT/issues?q=is%3Aissue+%22%E7%A1%AC%E4%BB%B6%E5%85%BC%E5%AE%B9%E6%80%A7%22+in%3Atitle)。
+欢迎[填写硬件兼容性反馈表](https://github.com/Orange-CJ/CueTori/issues/new?template=hardware-compatibility.yml)，尤其是使用 RTX 30 系、40 系或 6 GB 显卡的朋友。编译失败、只试听过一句或已经用 OBS 连续录制，都可以反馈。也可以先[查看已有反馈](https://github.com/Orange-CJ/CueTori/issues?q=is%3Aissue+%22%E7%A1%AC%E4%BB%B6%E5%85%BC%E5%AE%B9%E6%80%A7%22+in%3Atitle)。
 
 遇到问题时，请附上失败的步骤和去掉个人信息的报错片段。请勿上传配置文件、密钥、登录链接或真实弹幕。
 

@@ -52,7 +52,7 @@ export function OperatorApp({
   if (desktopControl) {
     return (
       <div className="flex flex-col w-full h-full studio-shell overflow-hidden">
-        <StatusBar {...theme} store={stores.telemetry} desktopControl />
+        <StatusBar {...theme} bus={bus} store={stores.telemetry} desktopControl />
         {demo && operator && <DemoPanel bus={bus} client={client} desktopControl />}
         {hasDrawer && (
           <ControlCenter
@@ -72,6 +72,7 @@ export function OperatorApp({
     <>
       <StatusBar
         {...theme}
+        bus={bus}
         store={stores.telemetry}
         drawerCollapsed={drawerCollapsed}
         onToggleDrawer={hasDrawer ? () => setDrawerCollapsed(prev => !prev) : undefined}

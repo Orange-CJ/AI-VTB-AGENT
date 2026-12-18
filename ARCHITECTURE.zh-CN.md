@@ -1,4 +1,4 @@
-# 本地 AI 虚拟主播架构
+# CueTori 架构
 
 [内核入口](server/main.ts)负责输入、排队、模型请求、音频和运行状态。Electron 管理本机双窗，可以托管内核，也可以连接独立启动的内核。桌面舞台和 OBS 共用浏览器渲染代码。每个内核只有一路声卡输出。
 
@@ -18,6 +18,8 @@
 - 空队列的 `ReplyQueue.nextExpiry` 为 `Infinity`。调度器在安排到期定时器前检查队列长度或队首。新增调度入口时也要先确认队列非空。
 
 接口以 [contracts](contracts/index.ts) 为准。变更事件时同时检查发送方、角色权限、重连快照和前端订阅者。换模型时需要同时验证本机试用、正式提交、失败回退和晚到的 OBS 快照。
+
+[控制台标志](web/src/components/CueTori.tsx)与舞台口型共用设备回报的播放时间戳和包络。两瓣粉羽按 RMS 电平变化，使用独立的 [EnvelopePlayer](web/src/EnvelopePlayer.ts) 读取帧，避免消耗舞台的口型帧。
 
 ## 实例、权限和数据
 

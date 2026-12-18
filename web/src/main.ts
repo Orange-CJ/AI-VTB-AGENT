@@ -21,6 +21,9 @@ const pageMode: 'subtitle' | 'obs' | 'sandbox' | 'operator' | 'stage' =
     : mode === 'sandbox' ? 'sandbox'
     : mode === 'operator' || location.pathname === '/operator' ? 'operator'
     : 'stage'
+document.title = 'CueTori · ' + {
+  subtitle: '字幕', obs: 'OBS 舞台', sandbox: '沙盒', operator: '控制台', stage: 'Live2D 舞台',
+}[pageMode]
 const subtitleOnly = pageMode === 'subtitle'
 const obs = pageMode === 'obs'
 const sandbox = pageMode === 'sandbox'
@@ -69,7 +72,7 @@ function revealStage(): void {
 
 function reportStartupError(error: unknown): void {
   if (disposed) return
-  console.error('Live2D startup failed', error)
+  console.error('CueTori startup failed', error)
   revealStage()
   bus.emit('resource_error', { code: 'model_load', message: String(error) })
   cleanup()
@@ -101,7 +104,6 @@ async function loadStageConfig(controller: StageController): Promise<void> {
 }
 
 if (subtitleOnly) {
-  document.title = 'Live2D 字幕'
   const bootSubtitle = async () => {
     const { mountSubtitle } = await import('./subtitleEntry')
     if (disposed) return

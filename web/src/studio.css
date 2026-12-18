@@ -73,18 +73,28 @@ body.operator:not(.desktop-control) .stage {
 }
 .floating-header { left: 16px; width: min(440px, 100vw - 32px); padding-bottom: 14px; }
 .studio-launch { right: 16px; display: flex; align-items: center; gap: 8px; padding: 10px 18px; color: var(--primary); }
-.studio-bar, .studio-brand, .studio-mark, .studio-health, .studio-level, .studio-error, .studio-pill,
+.studio-bar, .studio-brand, .studio-health, .studio-level, .studio-error, .studio-pill,
 .studio-bar button, .pad-actions, .pad-actions button, .drawer-close, .segment, .studio-button {
   display: flex;
   align-items: center;
 }
 .studio-bar { gap: 4px; }
-.studio-brand { margin-right: auto; gap: 10px; font-size: 21px; font-weight: 500; letter-spacing: -.65px; white-space: nowrap; }
-.studio-mark { gap: 3px; height: 30px; }
-.studio-mark i { width: 5px; height: 15px; border-radius: 8px; background: #4285f4; }
-.studio-mark i:nth-child(2) { height: 26px; background: #ea4335; }
-.studio-mark i:nth-child(3) { height: 20px; background: #fbbc04; }
-.studio-mark i:last-child { height: 11px; background: #34a853; }
+.studio-brand { margin-right: auto; width: 149px; min-width: 0; color: #171b2e; --cue-peak: #ef397e; }
+.studio-brand svg { width: 100%; overflow: visible; }
+.studio-dark .studio-brand { color: #f6f5fe; --cue-peak: #ffe0ef; }
+.cue-feathers {
+  --level: 0;
+  fill: color-mix(in srgb, #ffaaca, var(--cue-peak) calc(var(--level) * 100%));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cue-feathers path {
+    transform-origin: 600px 222px;
+    transform: rotate(calc(-8deg * var(--level))) scale(calc(1 + .36 * var(--level)));
+  }
+  .cue-feathers path + path {
+    transform: rotate(calc(9deg * var(--level))) scale(calc(1 + .31 * var(--level)));
+  }
+}
 .studio-bar button, .drawer-close, .pad-actions button {
   justify-content: center;
   border-radius: 24px;
@@ -287,9 +297,7 @@ code.plugin-help { border-radius: 10px; padding: 10px; background: var(--well); 
   .studio-header { padding: 8px 12px; }
   .studio-bar { gap: 1px; }
   .studio-header.floating-header { padding-inline: 8px; }
-  .studio-brand { font-size: 17px; gap: 6px; }
-  .studio-mark { gap: 2px; }
-  .studio-mark i { width: 4px; }
+  .studio-brand { width: 126px; }
   .studio-bar button { min-width: 32px; height: 32px; }
   .studio-bar .stop-speech { padding-inline: 10px; }
   .studio-health { gap: 4px; margin-top: 6px; }
@@ -299,7 +307,6 @@ code.plugin-help { border-radius: 10px; padding: 10px; background: var(--well); 
   .studio-card:not(:has(> button[aria-expanded])) { padding: 12px; border-radius: 18px; }
 }
 @media (max-width: 365px) {
-  .studio-brand { font-size: 16px; }
   .studio-bar .stop-speech svg { display: none; }
 }
 @media (max-height: 510px) {

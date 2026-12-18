@@ -1,5 +1,7 @@
 {
-  "name": "local-live2d-vtuber",
+  "name": "cuetori",
+  "productName": "CueTori",
+  "description": "CueTori — Every message is a cue. 本地 AI 虚拟主播，支持 Live2D、实时弹幕与 OBS。",
   "private": true,
   "type": "module",
   "engines": {

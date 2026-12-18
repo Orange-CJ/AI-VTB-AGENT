@@ -1,8 +1,19 @@
-# 安装与运行指南
+# CueTori 安装与运行指南
 
 [项目首页](../README.md) · [开发与故障排查](DIAGNOSTICS.zh-CN.md) · [插件](PLUGIN-HOOKS.zh-CN.md)
 
 所有命令从项目根目录执行。`assets/` 存放本机模型和音频，`dependencies/` 存放外部源码和 CUDA，`runtime/` 存放运行状态。打开真实直播间前，先在独立端口和运行目录中做测试。
+
+## 更名与兼容性
+
+项目已更名为 **CueTori**，根 npm 包名为 `cuetori`。无需重命名本机目录、迁移配置或重新注册计划任务。
+
+| 已有设置 | 升级后继续使用 |
+| --- | --- |
+| 启动方式 | `启动桌面.cmd`、`npm run desktop` 和原有 CLI 参数。前端工作区仍叫 `live2d-vtuber-stage`，也可以用 `--workspace web`。 |
+| 本机数据 | `config.local.json`、`.env`、`VTUBER_*` 环境变量和原来的 `runtime/`。指定过 `--config` 或 `--runtime-dir` 时继续传原路径。 |
+| OBS 与窗口脚本 | 浏览器源 URL 不变。Electron 原生窗口标题仍为「Live2D 舞台」「Live2D 控制台」「Live2D 字幕」。 |
+| 内核探测与自启动 | `/health` 的 `service` 仍为 `local-live2d-vtuber`，Windows 计划任务默认名仍为 `Local-Live2D-VTuber`。 |
 
 ## 环境准备
 
@@ -231,6 +242,7 @@ TTS worker 按 `LIVE2D_CUDA_BIN` 环境变量、`cudaBin` 配置项、项目内 
 
 ### 舞台与控制台特性
 
+- **控制台标志**上的两瓣粉羽随 TTS 实际播放电平舒展，打断或断线时复位。系统开启「减少动态效果」后，粉羽只改变颜色。
 - **鼠标直接构图（实时同步 OBS）**：在桌面「Live2D 舞台」窗口、浏览器舞台或控制台「视口」16:9 画板中，直接支持 **左键拖动平移、滚轮光标中心缩放、双击回中**，另提供全身 / 半身 / 特写 / 回中快捷预设；视口（`viewport:<modelId>`）与物理校准（`calibration:<modelId>`）按皮套模型独立记忆，切换模型前先校验资源并在写盘失败时自动回滚，加载期间到达的同目标视口快照自动合并应用，并通过 `STAGE_SYNC` 实时同步至 OBS 与 `runtime/stage-state.json`。
 - **状态栏**显示 WS、LLM、TTS、声卡、弹幕状态，以及待回复轮数、上次成功回复时间、实时表情和 RMS 电平。缺少密钥、鉴权失败或连续两轮回复失败会提示操作员。限流时显示冷却倒计时。诊断页把候选淘汰轮数、涉及的输入条数、直连丢弃条数、桥接背压断连次数分开列出，这些数值不能相加。
 - **「打断」**只停止当前播报。**「打断演示」**只停止本次提交的演示，保留待回复和聚合中的消息。重连后，面板会向内核核对已确认的演示 ID，只有同一场演示仍在播放时才恢复停止按钮。旧客户端的 `/demo` 指令 `interrupt` 和省略 `scope` 的 `BARGE_IN` 仍会清空队列。

@@ -61,7 +61,7 @@ test('foreign HTTP responses stop desktop attach before reading or posting any t
     await assert.rejects(exchangeVerifiedSession({
       fetchFn: fetch, origin, tokenFiles: ['desktop-token', 'operator-token'], readToken,
       isKernelExited: () => false,
-    }), /端口 \d+ 已被其他非 Live2D 服务占用/)
+    }), /端口 \d+ 已被其他服务占用，无法连接 CueTori 内核/)
   }
   assert.deepEqual([reads, posts], [0, 0])
 })

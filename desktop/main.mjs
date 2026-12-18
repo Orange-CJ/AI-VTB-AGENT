@@ -12,7 +12,7 @@ import { desktopExitCode, stopManagedKernel } from './shutdown.mjs'
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
 const cli = parseDesktopArgs(desktopAppArgs(process.argv))
-app.setName('Local Live2D VTuber')
+app.setName('CueTori')
 app.setPath('userData', cli.userDataDir)
 
 const {
@@ -163,7 +163,7 @@ app.whenReady().then(async () => {
   localSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
   const probeHealth = async () => {
     const probe = await probeKernelHealth(fetch, origin)
-    if (probe.status === 'foreign') throw new Error(`端口 ${port} 已被其他非 Live2D 服务占用。`)
+    if (probe.status === 'foreign') throw new Error(`端口 ${port} 已被其他服务占用，无法连接 CueTori 内核。`)
     return probe
   }
 
@@ -249,7 +249,7 @@ app.whenReady().then(async () => {
       })
     }
   } catch (error) {
-    await exitApp(1, { title: '无法启动或连接 Live2D 内核', message: String(error) })
+    await exitApp(1, { title: '无法启动或连接 CueTori 内核', message: String(error) })
     return
   }
 
@@ -268,6 +268,7 @@ app.whenReady().then(async () => {
   )
   const stageHeight = Math.floor((stageWidth * 3) / 4)
   const sideBySide = area.width >= stageWidth + 496 && area.height >= 760
+  // OBS window sources and capture scripts match these native titles exactly.
   const stage = new BrowserWindow({
     title: 'Live2D 舞台',
     width: stageWidth,
@@ -451,5 +452,5 @@ app.whenReady().then(async () => {
   ])
   if (!control.isDestroyed() && !control.isVisible()) control.show()
 }).catch(async error => {
-  await exitApp(1, { title: 'Live2D 桌面启动失败', message: String(error) })
+  await exitApp(1, { title: 'CueTori 桌面启动失败', message: String(error) })
 })

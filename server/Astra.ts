@@ -203,7 +203,7 @@ class Connection {
   }
 
   async initialize() {
-    await this.call('initialize', { clientInfo: { name: 'vtuber', title: 'VTuber', version: '0.1.0' },
+    await this.call('initialize', { clientInfo: { name: 'vtuber', title: 'CueTori', version: '0.1.0' },
       capabilities: { experimentalApi: true } })
     await this.worker.send({ method: 'initialized', params: {} })
     const account = await this.call('account/read', { refreshToken: false })

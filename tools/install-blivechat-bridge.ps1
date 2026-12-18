@@ -38,7 +38,7 @@ $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
 try { $rng.GetBytes($key) } finally { $rng.Dispose() }
 $token = [BitConverter]::ToString($key).Replace('-', '').ToLowerInvariant()
 $utf8 = [Text.UTF8Encoding]::new($false)
-$pluginConfig = @{ name = 'Live2D local input bridge'; version = '1.0.0'; author = 'Live2D project';
+$pluginConfig = @{ name = 'CueTori input bridge'; version = '1.0.0'; author = 'CueTori';
     description = 'Relay authorized-room text, gift and guard frames to the local kernel'; run = 'start.cmd'; enabled = $true }
 $escapedPython = $pythonExe.Replace('%', '%%')
 $launcher = "@echo off`r`nchcp 65001 >nul`r`nsetlocal DisableDelayedExpansion`r`n`"$escapedPython`" -B -u `"%~dp0blivechat.py`" `"%~dp0config.blivechat-bridge.local.json`"`r`n"

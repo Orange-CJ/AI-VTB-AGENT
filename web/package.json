@@ -1,5 +1,6 @@
 {
   "name": "live2d-vtuber-stage",
+  "description": "CueTori 的 Live2D 舞台、控制台与字幕",
   "private": true,
   "type": "module",
   "scripts": {

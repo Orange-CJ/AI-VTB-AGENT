@@ -21,7 +21,7 @@ async function voiceTest() {
   const store = new TelemetryStore(bus, 'neutral', client)
   const root = createRoot(document.body.appendChild(document.createElement('main')))
   const render = (active: boolean) => root.render(createElement('div', null,
-    createElement(StatusBar, { store, dark: false, onTheme() {} }), createElement(PluginsPanel, { ctx, active })))
+    createElement(StatusBar, { bus, store, dark: false, onTheme() {} }), createElement(PluginsPanel, { ctx, active })))
   const button = (label: string) => Array.from(document.querySelectorAll('button'))
     .find(b => !b.disabled && b.textContent?.trim() === label)
   const click = async (label: string) => {
