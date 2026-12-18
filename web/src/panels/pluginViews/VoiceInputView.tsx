@@ -30,13 +30,13 @@ export function VoiceInputView({ locked, callAdmin }: PluginAdminViewProps) {
   const [status, setStatus] = useState<Status>()
   const [selected, setSelected] = useState('')
   const [mode, setMode] = useState<Mode>('talk')
-  const [preferred, setPreferred] = useState<Engine>('sensevoice')
+  const [preferred, setPreferred] = useState<Record<Mode, Engine>>({ talk: 'sensevoice', listen: 'sensevoice' })
   const [error, setError] = useState('')
   const [holding, setHolding] = useState(false)
   const current = useRef<Capture | null>(null)
   const revision = useRef(0)
   const device = status?.devices.find(d => String(d.index) === selected)
-  const engine = mode === 'listen' || status?.senseVoiceError ? 'vosk' : preferred
+  const engine = status?.senseVoiceError ? 'vosk' : preferred[mode]
   const ready = !locked && !holding && !!device && status?.state === 'ready' && !status.muted
 
   const request = useCallback(async (action: string, payload?: object): Promise<Outcome> => {
@@ -137,14 +137,15 @@ export function VoiceInputView({ locked, callAdmin }: PluginAdminViewProps) {
       { value: 'talk', label: '按键对话', disabled: frozen },
       { value: 'listen', label: '仅监听', disabled: frozen },
     ]} />
+    <StudioSelect aria-label={mode === 'talk' ? '按键识别引擎' : '监听识别引擎'}
+      value={enginePending ? '' : engine} disabled={frozen || !!status?.senseVoiceError}
+      onChange={event => setPreferred({ ...preferred, [mode]: event.currentTarget.value === 'vosk' ? 'vosk' : 'sensevoice' })}>
+      {enginePending && <option value="">{state === 'loading' ? '正在检查识别引擎…' : '识别引擎不可用'}</option>}
+      <option value="sensevoice" disabled={!!status?.senseVoiceError}>SenseVoice Small · INT8 + VAD</option>
+      <option value="vosk">Vosk Small · 流式</option>
+    </StudioSelect>
+    {status?.senseVoiceError && <p className="plugin-help">{status.senseVoiceError}</p>}
     {mode === 'talk' ? <>
-      <StudioSelect aria-label="按键识别引擎" value={enginePending ? '' : engine} disabled={frozen || !!status?.senseVoiceError}
-        onChange={event => setPreferred(event.currentTarget.value === 'vosk' ? 'vosk' : 'sensevoice')}>
-        {enginePending && <option value="">{state === 'loading' ? '正在检查识别引擎…' : '识别引擎不可用'}</option>}
-        <option value="sensevoice" disabled={!!status?.senseVoiceError}>SenseVoice Small · INT8 + VAD</option>
-        <option value="vosk">Vosk Small · 流式</option>
-      </StudioSelect>
-      {status?.senseVoiceError && <p className="plugin-help">{status.senseVoiceError}</p>}
       <StudioButton variant={holding ? 'danger' : 'primary'} disabled={!ready && !holding}
         className="touch-none select-none" aria-pressed={holding}
         onPointerDown={e => {
@@ -167,7 +168,8 @@ export function VoiceInputView({ locked, callAdmin }: PluginAdminViewProps) {
     </> : <>
       <StudioButton variant={holding ? 'danger' : 'primary'} disabled={!ready && !holding}
         onClick={() => holding ? end('cancel') : begin()}>{holding ? '停止监听' : '开始监听'}</StudioButton>
-      <p className="plugin-help">仅监听使用 Vosk Small。最近一句定稿保留 15 秒，仅作回复背景，不触发接话。停止监听立即清空。</p>
+      <p className="plugin-help">{engine === 'sensevoice' ? '连续说话时合并最近四段。' : '只保留最近一句。'}
+        定稿保留 15 秒，仅作回复背景，不触发接话。停止监听立即清空。</p>
     </>}
     {error && <p role="alert" className="studio-error">{error}</p>}
     {status?.preview && <p className="plugin-help break-words">最近定稿 · {status.preview}</p>}
