@@ -125,6 +125,7 @@ export class DeviceSink {
     } else if (e.type === 'envelope') {
       if (
         typeof e.id !== 'string' ||
+        (e.filler !== undefined && typeof e.filler !== 'boolean') ||
         !Array.isArray(e.frames) ||
         e.frames.some(x => typeof x !== 'number' || !Number.isFinite(x) || x < 0 || x > 1) ||
         typeof e.ts !== 'number' || !Number.isFinite(e.ts) ||
@@ -142,6 +143,7 @@ export class DeviceSink {
         this.emit({
           type: 'envelope',
           id: e.id,
+          ...(e.filler ? { filler: true } : {}),
           frames: e.frames as number[],
           ...(Array.isArray(e.high) ? { high: e.high as number[] } : {}),
           ts: e.ts,

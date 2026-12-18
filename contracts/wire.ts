@@ -414,7 +414,8 @@ export interface ServerPayloads {
   segment_start: Segment &
     Latency & { requestedEmotion: string; content: string; text: string; fallback: boolean }
   playback_start: PlaybackClock & Latency & { index?: number; emotion?: EmotionTag }
-  envelope: WithId & Latency & { frames: number[]; high?: number[]; hopMs: number; ts: number; frameTimes?: number[] }
+  // Filler-only blocks can share the following speech's turn ID. Mixed blocks count as speech.
+  envelope: WithId & Latency & { frames: number[]; high?: number[]; hopMs: number; ts: number; frameTimes?: number[]; filler?: boolean }
   // Reserved adapter input: the current native device publishes RMS envelopes, not phoneme alignment.
   visemes: WithId & { frames: [number, VisemeId][] }
   sentence_end: Segment & {

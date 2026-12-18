@@ -105,6 +105,7 @@ function decodePayload(value: Envelope): ServerFrame | null {
     throw new Error('invalid playback metadata')
   if (value.type === 'envelope') {
     if (
+      (value.filler !== undefined && typeof value.filler !== 'boolean') ||
       !Array.isArray(value.frames) ||
       value.frames.length > 2048 ||
       value.frames.some(x => typeof x !== 'number' || !Number.isFinite(x) || x < 0 || x > 1) ||

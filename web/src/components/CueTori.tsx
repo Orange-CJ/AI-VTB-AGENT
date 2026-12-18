@@ -9,7 +9,6 @@ function followPlayback(bus: Bus, feathers: SVGGElement) {
   // Reading the stage's player would consume lip-sync frames. Use the same clock with a separate cursor.
   const player = new EnvelopePlayer({ attackSec: .033, releaseSec: .105 })
   const closed = new Set<VoiceId>()
-  let fillerId: string | null = null
   let id: VoiceId | null = null
   let endAt = Infinity
   let frame: number | null = null
@@ -44,11 +43,8 @@ function followPlayback(bus: Bus, feathers: SVGGElement) {
   }
 
   const off = [
-    // A filler can use the same turn ID before the first TTS sample.
-    bus.on('FILLER_TRIGGER', e => { fillerId = e.id }),
-    bus.on('playback_start', e => { if (e.id === fillerId) fillerId = null }),
     bus.on('envelope', e => {
-      if (document.hidden || !e.frames.length || e.id === fillerId || closed.has(e.id)) return
+      if (document.hidden || !e.frames.length || e.filler || closed.has(e.id)) return
       if (id !== null && e.id !== id) close(id)
       id = e.id
       const anchor = 't_server' in e && typeof e.t_server === 'number' ? e.t_server : Date.now()
@@ -65,7 +61,6 @@ function followPlayback(bus: Bus, feathers: SVGGElement) {
     bus.on('BARGE_IN', e => close(e.id)),
     bus.on('speak_done', e => { if (!e.ok || e.cancelled) close(e.id) }),
     bus.on('connection', () => {
-      fillerId = null
       closed.clear()
       reset()
     }),

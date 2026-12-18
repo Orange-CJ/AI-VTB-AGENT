@@ -256,7 +256,8 @@ def main():
                 if recording:
                     events.put({'type': '_render', 'id': observation_id, 'ts': audible_at, 'frames': frames, 'rms': rms, 'input': before_dsp, 'pcm': out[:, 0].copy(), 'fadeStartSamples': fade_start, 'fadeTotalSamples': interrupt_samples, 'filterReset': False})
                 if observation_id is not None and (speech or filler_pos < len(filler)):
-                    events.put({'type': 'envelope', 'id': observation_id, 'frames': [rms], 'high': [high], 'ts': audible_at, 'latencyMs': latency * 1000})
+                    events.put({'type': 'envelope', 'id': observation_id, 'frames': [rms], 'high': [high],
+                                'ts': audible_at, 'latencyMs': latency * 1000, 'filler': consumed == 0})
                 if consumed:
                     events.put({'type': 'capacity', 'samples': consumed})
                 if not blocks and active_id in end_ids:
