@@ -10,6 +10,29 @@
 
 三项开关独立保存在 `<运行目录>/plugins-builtin.json`。切换功能时仅重启运行中的梗百科以更新握手授权。停止或停用时只保存选择。「停止」只影响本次运行，「停用」会保留功能选择并阻止下次自动启动。开关文件损坏时不会启动插件，面板会显示错误。
 
+## 本地语音识别
+
+「插件 → 语音识别 → 麦克风与对话」使用独立 Python 进程和本地 Vosk 模型。首次默认停用。只保存启用状态到 `<运行目录>/plugins-voice.json`，不保存设备、采集会话或识别缓存。启用插件不会打开麦克风。重启后需要重新选设备并手动开始。
+
+### 准备一次
+
+在项目根目录用与内核相同版本的 Python 安装[可选依赖](../plugins/voice-input/requirements.txt)。下例使用项目虚拟环境的解释器，包单独放在 `dependencies/voice-input`。从 [Vosk 模型列表](https://alphacephei.com/vosk/models) 下载中文小模型，解压后检查 `assets/asr/vosk-model-small-cn-0.22/am/final.mdl`。插件运行时不联网下载。
+
+```powershell
+.venv/Scripts/python.exe -m pip install --target dependencies/voice-input -r plugins/voice-input/requirements.txt
+Invoke-WebRequest https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip -OutFile "$env:TEMP/vosk-model-small-cn-0.22.zip"
+Expand-Archive -LiteralPath "$env:TEMP/vosk-model-small-cn-0.22.zip" -DestinationPath assets/asr
+```
+
+### 使用与隐私
+
+1. 正常启动新内核，不传 `--plugins-config`。启用语音识别，进入「麦克风与对话」，等待模型加载。选定独立 WASAPI 麦克风，建议戴耳机。常见虚拟线、回环和立体声混音设备会按名称过滤，无法识别所有驱动别名。设备更换、权限或模型问题修复后，可单独重启插件。
+2. **按键对话**。按住按钮或聚焦后按住空格，看到「正在采集」再说话。松开将本段定稿合成一条名为「主播」的普通聊天，沿用去重、冷却和调度，不能保证一定获选。按 Esc、窗口失焦、角色开始播放或按住超过 30 秒会取消本段。快捷键只在该按钮聚焦时生效。
+3. **仅监听**。点击「开始监听」持续采集，断句后只缓存最近一句，15 秒过期。普通观众事件获选时，内核通过 `context.provide` 读取缓存，识别推理在后台执行。监听不会触发主动回复。停止监听清空缓存。已加入当前请求的文字无法撤回。
+4. 角色播放期间和结束后约半秒丢弃新输入。仅监听模式保留麦克风连接并舍弃混入回放的未定稿片段。这是基于播放事件的避让，仍需防止物理串音。离开详情页、隐藏页面或关闭插件会取消采集。控制台掉线后，插件在约 3 秒未收到本会话心跳时取消。
+
+原始音频只在本地内存中处理。最近定稿在操作员页面短时显示。按键提交的文字可能进入队列、对话记忆和当前模型请求。仅监听的文字可能作为本轮资料发送给当前回复模型。处理敏感内容前请先停止监听。自动接话、系统全局热键及云端 ASR 暂未接入。
+
 ## 自定义清单
 
 显式传 `--plugins-config` 时只加载该清单。复用正在运行的内核不会切换清单。原有 `plugins/meme-wiki/plugins.json` 授予被动匹配和管理权限，`plugins/meme-wiki/with-tools.json` 另授予两个模型工具。控制台不能扩大清单授权。同一运行目录下两种启动方式共用词库，各自保存开关。
