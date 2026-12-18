@@ -155,22 +155,19 @@ export async function loadDotEnv(filePath = '.env'): Promise<void> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
     throw error
   }
-  for (const rawLine of content.split(/\r?\n/u)) {
+  for (const [index, rawLine] of content.split(/\r?\n/u).entries()) {
     const line = rawLine.trim()
     if (!line || line.startsWith('#')) continue
-    const eq = line.indexOf('=')
-    if (eq <= 0) continue
-    const key = line.slice(0, eq).trim()
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) || process.env[key] !== undefined) continue
-    let value = line.slice(eq + 1).trim()
-    if (
-      value.length >= 2 &&
-      ((value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'")))
-    ) {
-      value = value.slice(1, -1)
+    const assignment = /^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/u.exec(line)
+    if (!assignment) {
+      console.warn('.env 第 ' + (index + 1) + ' 行格式无效，已跳过。请使用 KEY=value。')
+      continue
     }
-    process.env[key] = value
+    const [, key, raw] = assignment
+    if (process.env[key] !== undefined) continue
+    // Only a whitespace-separated # starts a comment. Preserve literal hashes in credentials.
+    const quoted = /^(["'])(.*?)\1(?:\s+#.*)?$/u.exec(raw.trim())
+    process.env[key] = quoted ? quoted[2] : raw.replace(/\s#.*$/u, '').trim()
   }
 }
 

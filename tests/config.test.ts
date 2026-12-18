@@ -40,6 +40,35 @@ test('loadDotEnv loads unset keys from .env without overriding existing process.
   }
 })
 
+test('loadDotEnv handles export and inline comments without logging credentials', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'vtuber-env-'))
+  const file = join(dir, 'dotenv.fixture')
+  const prefix = 'VTUBER_TEST_ENV_' + process.pid + '_'
+  const expected = ['abc', 'abc#def==', 'abc # def', '  #  ', '', 'from-shell']
+  t.after(async () => {
+    expected.forEach((_, i) => { delete process.env[prefix + i] })
+    await rm(dir, { recursive: true, force: true })
+  })
+  process.env[prefix + 5] = 'from-shell'
+  const warn = t.mock.method(console, 'warn', () => {})
+  await writeFile(file, [
+    '\uFEFFexport ' + prefix + '0=abc # comment',
+    prefix + '1=abc#def==',
+    prefix + '2="abc # def" # comment',
+    prefix + "3='  #  ' # comment",
+    prefix + '4= # comment',
+    'export ' + prefix + '5=ignored',
+    '# comment', '', 'invalid-key=secret-fixture', 'secret-without-assignment',
+  ].join('\r\n'))
+  await loadDotEnv(file)
+  assert.deepEqual(expected.map((_, i) => process.env[prefix + i]), expected)
+  const logs = warn.mock.calls.map(call => call.arguments.join(' '))
+  assert.equal(logs.length, 2)
+  assert.match(logs[0], /第 9 行/)
+  assert.match(logs[1], /第 10 行/)
+  assert.doesNotMatch(logs.join(' '), /invalid-key|secret/)
+})
+
 test('R06 oversized default and legacy personas round-trip without losing other settings', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'vt-persona-'))
   t.after(() => rm(dir, { recursive: true, force: true }))

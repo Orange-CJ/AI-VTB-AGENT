@@ -14,6 +14,9 @@
 | 回执 | [PlaybackSession](server/PlaybackSession.ts) 跟踪设备提交、起播、结束与打断。要确认一段已播完，需看到后续片段已到起播时刻，或当前播放正常结束。已发字幕与已确认播出分开记录。 |
 | 表现 | [WS 服务](server/StandaloneWSServer.ts) 分发舞台事件与操作员状态。[OperatorCommands](server/OperatorCommands.ts) 处理操作台命令、配置写入与回执。[舞台控制器](web/src/stageController.ts) 同步模型、视口和校准。[Live2DHost](web/src/Live2DHost.ts) 按设备包络、情绪和各动作层更新角色。 |
 
+- `blockedWords` 按归一化后的子串匹配。短词可能误拦，例如 `ass` 会命中 `class`，“死”会命中“游戏死机了”。过滤保留句子和分句边界，建议在词表里使用更具体的词组。
+- 空队列的 `ReplyQueue.nextExpiry` 为 `Infinity`。调度器在安排到期定时器前检查队列长度或队首。新增调度入口时也要先确认队列非空。
+
 接口以 [contracts](contracts/index.ts) 为准。变更事件时同时检查发送方、角色权限、重连快照和前端订阅者。换模型时需要同时验证本机试用、正式提交、失败回退和晚到的 OBS 快照。
 
 ## 实例、权限和数据
