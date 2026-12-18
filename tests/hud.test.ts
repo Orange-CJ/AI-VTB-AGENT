@@ -581,6 +581,30 @@ test('RoutingStore controls local BliveChat host process and opens web page safe
   assert.equal(store.getSnapshot().startBliveDisabled, true)
   assert.equal(store.getSnapshot().stopBliveDisabled, true)
   assert.equal(store.getSnapshot().openBliveDisabled, false)
+
+  bus.emit('settings', ctx.confirmed)
+  assert.match(store.getSnapshot().hostAck!.text, /外部实例/)
+
+  ctx.confirmed = { ...ctx.confirmed, danmakuSource: 'web',
+    blivechatHost: { ...ctx.confirmed.blivechatHost!, state: 'stopped' } }
+  bus.emit('settings', ctx.confirmed)
+  store.switchSource('blivechat')
+  store.controlHost('start')
+  const before = ctx.confirmed
+  ctx.connected = false
+  ctx.confirmed = null
+  bus.emit('connection', { connected: false, operator: true })
+  ctx.connected = true
+  bus.emit('connection', { connected: true, operator: true })
+  assert.match(store.getSnapshot().hostAck!.text, /等待内核同步/)
+  assert.match(store.getSnapshot().sourceAck!.text, /等待内核同步/)
+  ctx.confirmed = { ...before, danmakuSource: 'blivechat',
+    blivechatHost: { ...before.blivechatHost!, state: 'running', managed: true, pid: 7777 } }
+  bus.emit('settings', ctx.confirmed)
+  assert.equal(store.getSnapshot().hostState, 'running')
+  assert.equal(store.getSnapshot().activeSource, 'blivechat')
+  assert.equal(store.getSnapshot().hostAck, null)
+  assert.equal(store.getSnapshot().sourceAck, null)
 })
 
 test('RoutingStore refuses credentialed, non-local and non-root BliveChat URLs', t => {

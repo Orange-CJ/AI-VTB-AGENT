@@ -386,6 +386,9 @@ export interface RoutingSnapshot {
   readonly idleAck: AckState | null
 }
 
+// A dropped operator socket loses the ACK, not necessarily the room or host.
+const interruptedAck: AckState = { tone: 'idle', text: '控制台连接中断，等待内核同步最新状态。' }
+
 export class RoutingStore {
   private snapshot!: RoutingSnapshot
   private readonly listeners = new Set<() => void>()
@@ -442,6 +445,14 @@ export class RoutingStore {
       }),
       ctx.bus.on('settings', e => {
         this.latestHealthSource = e.danmakuSource ?? this.latestHealthSource
+        const { sourceAck, hostAck } = this.snapshot
+        if (sourceAck === interruptedAck || hostAck === interruptedAck) {
+          this.snapshot = {
+            ...this.snapshot,
+            sourceAck: sourceAck === interruptedAck ? null : sourceAck,
+            hostAck: hostAck === interruptedAck ? null : hostAck,
+          }
+        }
         this.sync()
       }),
       ctx.bus.on('health', e => {
@@ -455,10 +466,10 @@ export class RoutingStore {
           this.latestHealthSource = undefined
           const extra: { sourceAck?: AckState; hostAck?: AckState } = {}
           if (this.pendingSwitchId !== null) {
-            extra.sourceAck = { tone: 'err', text: '连接已断开，重连后请核对当前输入源。' }
+            extra.sourceAck = interruptedAck
           }
           if (this.pendingHostReqId !== null) {
-            extra.hostAck = { tone: 'err', text: '连接已断开，重连后请核对服务状态。' }
+            extra.hostAck = interruptedAck
           }
           this.pendingSwitchId = null
           this.pendingHostReqId = null
