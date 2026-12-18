@@ -12,7 +12,7 @@
 
 ## 本地语音识别
 
-「插件 → 语音识别 → 麦克风与对话」使用独立 Python 进程和本地 Vosk 模型。首次默认停用。只保存启用状态到 `<运行目录>/plugins-voice.json`，不保存设备、采集会话或识别缓存。启用插件不会打开麦克风。重启后需要重新选设备并手动开始。
+「插件 → 语音识别 → 麦克风与对话」使用独立 Python 进程。基础模型是 Vosk Small，按键对话可加装 SenseVoice Small INT8。首次默认停用。只保存启用状态到 `<运行目录>/plugins-voice.json`，不保存设备、引擎选择、采集会话或识别缓存。启用插件不会打开麦克风。重启后需要重新选设备并手动开始。
 
 ### 准备一次
 
@@ -24,11 +24,33 @@ Invoke-WebRequest https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.z
 Expand-Archive -LiteralPath "$env:TEMP/vosk-model-small-cn-0.22.zip" -DestinationPath assets/asr
 ```
 
+### 可选安装 SenseVoice 按键识别
+
+先完成上面的基础安装，保留 Vosk Small 供仅监听和按键备选使用。以下命令使用项目音频环境已有的 NumPy，额外安装 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 和本地 CPU 模型。请在插件停止时执行。
+
+```powershell
+.venv/Scripts/python.exe -m pip install --target dependencies/voice-input sherpa-onnx==2.0.4
+if ($LASTEXITCODE) { throw 'sherpa-onnx 安装失败' }
+$base = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models'
+$package = 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2'
+$archive = Join-Path $env:TEMP $package
+$model = 'assets/asr/sensevoice-small-int8'
+Invoke-WebRequest "$base/$package" -OutFile $archive -ErrorAction Stop
+if ((Get-FileHash $archive).Hash -ne '7D1EFA2138A65B0B488DF37F8B89E3D91A60676E416F515B952358D83DFD347E') { throw '模型包校验失败' }
+New-Item -ItemType Directory -Force -Path $model | Out-Null
+tar -xjf $archive -C $model --strip-components 1
+if ($LASTEXITCODE) { throw '模型解压失败' }
+Invoke-WebRequest "$base/silero_vad.onnx" -OutFile "$model/silero_vad.onnx" -ErrorAction Stop
+```
+
+重启插件后进入详情页，等待模型加载。插件会校验该目录下的 `model.int8.onnx`、`tokens.txt` 和 `silero_vad.onnx`。可用时按键默认选择 SenseVoice，也可手动切到 Vosk Small。缺少依赖、文件损坏或版本不匹配时，面板会提示并保留 Vosk。采集期间不能切换引擎，识别失败不会把录音转交其他引擎重试。
+
 ### 使用与隐私
 
 1. 正常启动新内核，不传 `--plugins-config`。启用语音识别，进入「麦克风与对话」，等待模型加载。选定独立 WASAPI 麦克风，建议戴耳机。常见虚拟线、回环和立体声混音设备会按名称过滤，无法识别所有驱动别名。设备更换、权限或模型问题修复后，可单独重启插件。
 2. **按键对话**。按住按钮或聚焦后按住空格，看到「正在采集」再说话。松开将本段定稿合成一条名为「主播」的普通聊天，沿用去重、冷却和调度，不能保证一定获选。按 Esc、窗口失焦、角色开始播放或按住超过 30 秒会取消本段。快捷键只在该按钮聚焦时生效。
-3. **仅监听**。点击「开始监听」持续采集，断句后只缓存最近一句，15 秒过期。普通观众事件获选时，内核通过 `context.provide` 读取缓存，识别推理在后台执行。监听不会触发主动回复。停止监听清空缓存。已加入当前请求的文字无法撤回。
+   SenseVoice 在松键后先关闭麦克风，用 Silero VAD 和音量阈值过滤无语音片段，通过后整段识别。轻声或过短语音可能被过滤。Vosk Small 在采集时分段识别，松键后合并。
+3. **仅监听**固定使用 Vosk Small。点击「开始监听」持续采集，断句后只缓存最近一句，15 秒过期。普通观众事件获选时，内核通过 `context.provide` 读取缓存，识别推理在后台执行。监听不会触发主动回复。停止监听清空缓存。已加入当前请求的文字无法撤回。
 4. 角色播放期间和结束后约半秒丢弃新输入。仅监听模式保留麦克风连接并舍弃混入回放的未定稿片段。这是基于播放事件的避让，仍需防止物理串音。离开详情页、隐藏页面或关闭插件会取消采集。控制台掉线后，插件在约 3 秒未收到本会话心跳时取消。
 
 原始音频只在本地内存中处理。最近定稿在操作员页面短时显示。按键提交的文字可能进入队列、对话记忆和当前模型请求。仅监听的文字可能作为本轮资料发送给当前回复模型。处理敏感内容前请先停止监听。自动接话、系统全局热键及云端 ASR 暂未接入。

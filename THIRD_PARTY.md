@@ -12,6 +12,7 @@
 | 用途 | 版本与来源 | 许可 |
 | --- | --- | --- |
 | 可选本地语音识别 | [Vosk Python 0.3.45](https://pypi.org/project/vosk/0.3.45/)、[vosk-model-small-cn-0.22](https://alphacephei.com/vosk/models)、[sounddevice 0.5.6](https://python-sounddevice.readthedocs.io/) | Vosk 与中文模型为 [Apache-2.0](LICENSES/Apache-2.0.txt)，sounddevice 为 MIT |
+| 可选按键语音识别 | [sherpa-onnx 2.0.4](https://pypi.org/project/sherpa-onnx/2.0.4/)、[SenseVoice Small INT8 转换包](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)、[Silero VAD](https://github.com/snakers4/silero-vad) | sherpa-onnx 为 [Apache-2.0](LICENSES/Apache-2.0.txt)，Silero VAD 为 MIT。模型单独下载，使用前请核对 [SenseVoice 权重许可](https://github.com/QwenAudio/SenseVoice#license)和转换包随附说明。 |
 | 原生语音库 | [cosyvoice.cpp `81a6799`](https://github.com/Lourdle/cosyvoice.cpp/tree/81a67997e6234adde2c302e29954d0972a26f83a) 和 [GGML `417a024`](https://github.com/ggml-org/ggml/tree/417a024b4fb6bc3116d41af7c067166a039bdf12) | MIT |
 | 示例语音权重 | [Fun-CosyVoice3-0.5B-2512](https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512) 的 [Lourdle GGUF 转换版](https://huggingface.co/Lourdle/Fun-CosyVoice3-0.5B-2512-GGUF/tree/ab01740bbbfcc059fd748163787554f7c8977e64) | [Apache-2.0](LICENSES/Apache-2.0.txt) |
 | 官方 Python 实现及子模块 | [CosyVoice `074ca6d`](https://github.com/QwenAudio/CosyVoice/tree/074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc) 和 [Matcha-TTS `dd9105b`](https://github.com/shivammehta25/Matcha-TTS/tree/dd9105b34bf2be2230f4aa1e4769fb586a3c824e) | CosyVoice 为 Apache-2.0，Matcha-TTS 为 MIT |
