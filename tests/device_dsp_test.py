@@ -199,6 +199,48 @@ class VoiceInputTest(unittest.TestCase):
             self.assertTrue(result['error'])
             self.assertIsNone(v.capture_thread)
 
+    def test_capture_lease_and_finalization_deadline_are_independent(self):
+        v = self.voice
+        v.state, v.session, v.mode = 'capturing', self.session, 'talk'
+        v.started, v.lease = 100, 132
+        with patch.object(self.index.time, 'monotonic', return_value=129) as clock:
+            self.assertTrue(v.admin('finish', {'session': self.session})['ok'])
+            clock.return_value = 134
+            self.assertEqual(v.admin('status', None)['data']['state'], 'finishing')
+            self.assertTrue(v.can_finish(self.session, v.epoch))
+            v.expire(129 + self.index.FINISH_TIMEOUT)
+            self.assertIsNone(v.session)
+            self.assertIn('定稿超时', v.message)
+        for mode in ('talk', 'listen'):
+            v.state, v.mode, v.session = 'capturing', mode, self.session
+            v.started, v.lease = 100, 103
+            v.expire(103)
+            self.assertIsNone(v.session)
+            self.assertIn('采集已超时', v.message)
+
+    def test_playback_on_stream_close_skips_offline_inference(self):
+        v = self.voice
+        v.sd, v.sense = MagicMock(), MagicMock()
+        v.session, v.mode = self.session, 'talk'
+        v.started = time.monotonic()
+        v.lease = v.started + self.index.LEASE
+
+        def finish(*_):
+            v.admin('finish', {'session': self.session})
+            return bytearray(3200)
+
+        v.sd.RawInputStream.return_value.__exit__.side_effect = lambda *_: v.playback(True)
+        with patch.object(self.index, 'microphones', return_value=[self.mic]), patch.object(v, 'collect', finish), \
+             patch.object(self.index, 'send') as send:
+            # WASAPI initializes COM on a dedicated capture thread.
+            thread = threading.Thread(target=v.capture, args=(self.session, self.mic, 'sensevoice'))
+            thread.start()
+            thread.join(timeout=2)
+            self.assertFalse(thread.is_alive())
+        self.assertIn('播放', v.message)
+        v.sense.recognize.assert_not_called()
+        send.assert_not_called()
+
     def test_model_error_names_only_the_invalid_file(self):
         name = 'silero_vad.onnx'
         with tempfile.TemporaryDirectory() as folder, patch.object(self.index, 'SENSE_MODEL', pathlib.Path(folder)), \

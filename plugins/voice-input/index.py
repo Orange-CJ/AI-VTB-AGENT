@@ -15,6 +15,7 @@ MODEL = ROOT / 'assets/asr/vosk-model-small-cn-0.22'
 SENSE_MODEL = ROOT / 'assets/asr/sensevoice-small-int8'
 RATE = 16000
 LEASE = 3.0
+FINISH_TIMEOUT = 30.0
 CONTEXT_TTL = 15.0
 MAX_PRESS = 30.0
 OUTPUT = threading.Lock()
@@ -130,9 +131,13 @@ class Voice:
             thread.join(timeout=0.5)
 
     def expire(self, now):
-        overlong = self.mode == 'talk' and self.release is None and now - self.started >= MAX_PRESS
-        if self.session and (now >= self.lease or overlong):
-            self.cancel('采集已超时，已关闭麦克风并丢弃本段。')
+        if self.session:
+            # The operator stops sending pulses once finish is accepted.
+            if self.state == 'finishing':
+                if now - self.release >= FINISH_TIMEOUT:
+                    self.cancel('语音定稿超时，已丢弃本段。')
+            elif now >= self.lease or (self.mode == 'talk' and now - self.started >= MAX_PRESS):
+                self.cancel('采集已超时，已关闭麦克风并丢弃本段。')
         if now >= self.expires:
             self.context = self.preview = ''
 
@@ -181,7 +186,6 @@ class Voice:
                 self.lease = now + LEASE
             elif action == 'finish' and self.mode == 'talk' and self.state == 'capturing':
                 self.release = now
-                self.lease = now + LEASE
                 self.state = 'finishing'
             elif action == 'cancel' or action == 'finish' and self.state == 'opening':
                 self.cancel('采集已取消。')
@@ -190,6 +194,10 @@ class Voice:
         return {'ok': True, 'data': {'state': self.state, 'devices': self.devices,
                                     'senseVoiceError': self.sense_error,
                                     'muted': self.muted(now), 'message': self.message, 'preview': self.preview}}
+
+    def can_finish(self, session, epoch):
+        self.expire(time.monotonic())
+        return self.session == session and self.epoch == epoch and self.state == 'finishing'
 
     def capture(self, session, device, engine):
         blocks = queue.Queue(maxsize=10)
@@ -235,10 +243,15 @@ class Voice:
             # Close WASAPI before running the offline model. Playback or cancellation
             # can still invalidate this session while recognition is in progress.
             if result is not None:
-                text = self.sense.recognize(result) if engine == 'sensevoice' else result
+                if engine == 'sensevoice':
+                    with self.lock:
+                        if not self.can_finish(session, epoch):
+                            return
+                    text = self.sense.recognize(result)
+                else:
+                    text = result
                 with self.lock:
-                    self.expire(time.monotonic())
-                    if self.session != session or epoch != self.epoch:
+                    if not self.can_finish(session, epoch):
                         return
                     if not text:
                         self.message = '未识别到有效语音。'
