@@ -825,6 +825,7 @@ export class TurnCoordinator {
     const retryPaid = () => turn.retryUnplayedPaid && !this.shuttingDown && !this.llmAuthBlocked &&
       !turn.revoked && !text.blocked && decision.priority >= 3 && playback.firstAccepted === null
     let usedFallback = false
+    let retryIfUndelivered = false
     let usage: TurnMetrics['usage'] = null
     let audioError: unknown = null
 
@@ -927,7 +928,7 @@ export class TurnCoordinator {
         async *stream(messages, onTail) {
           usedFallback = true
           if (worker) yield* worker.stream(messages, onTail)
-          else if (!turn.abort.signal.aborted) turn.retryUnplayedPaid = true
+          else retryIfUndelivered = true
         },
       }, tail) : worker!.stream(prompt, tail)
       for await (const event of stream) {
@@ -964,12 +965,12 @@ export class TurnCoordinator {
           this.deps.metrics.count(`llm.error.${event.code}`)
           this.llmFailure = event.status === 408 || event.status === 504 ? 'timeout' : 'error'
           this.deps.metrics.faults.add(event.code === 'llm_cut' ? 'llm_cut' : 'llm_http')
-          const auth = event.status === 401 || event.status === 403
-          const limited = event.status === 429 || (event.retriable && event.retryAfterMs !== undefined)
-          // Retry only before delivery. A zero-delay response must not spin the same paid item.
-          if (usedFallback && (auth || (limited && event.retryAfterMs !== 0)) && !turn.abort.signal.aborted && !text.caption)
-            turn.retryUnplayedPaid = true
-          if ((!replyProvider || usedFallback) && auth) {
+          const http = !replyProvider || usedFallback
+          const auth = http && (event.status === 401 || event.status === 403)
+          const limited = http && (event.status === 429 || (event.retriable && event.retryAfterMs !== undefined))
+          // Only a fallback auth error has another route. Never replay a completed stream or spin on a zero delay.
+          retryIfUndelivered = !turn.tailAbort && (auth ? usedFallback : limited && event.retryAfterMs !== 0)
+          if (auth) {
             this.httpAuthBlocked = true
             if (this.llmAuthBlocked) {
               this.queue.clear('llm_auth')
@@ -982,7 +983,7 @@ export class TurnCoordinator {
               this.lastFillerId = null
               await turn.playback.cutoff()
             }
-          } else if ((!replyProvider || usedFallback) && limited) {
+          } else if (limited) {
             this.mutedUntil = performance.now() + (event.retryAfterMs ?? timing.llmRateLimitBackoffMs)
           }
           console.error(JSON.stringify({ type: 'llm.error', id: decision.id, code: event.code, status: event.status }))
@@ -1008,6 +1009,8 @@ export class TurnCoordinator {
         // would also retire an unrelated warmup before it can take the queue.
         if (!usedFallback && (!ok || text.blocked || turn.revoked || text.clamped)) this.deps.replyProvider?.invalidate()
         if (!ok && ending === 'done') ending = 'truncated'
+        // finishAudio may have published a final caption held by the safety filter.
+        if (retryIfUndelivered && !turn.abort.signal.aborted && !text.caption) turn.retryUnplayedPaid = true
         const requeuePaid = retryPaid()
         const said = playback.confirmedText(pipeline)
         const captionOnly = !ok && !turn.abort.signal.aborted && playback.firstAccepted === null &&

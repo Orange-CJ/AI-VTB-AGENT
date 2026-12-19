@@ -492,9 +492,10 @@ for (const status of [401, 429]) test('SSE error after finish still applies turn
     response.write('data: {"choices":[{"delta":{"content":"已经说完。"},"finish_reason":"stop"}]}\n\n')
     setTimeout(() => response.end('data: ' + JSON.stringify({ status, error: { code: status } }) + '\n\ndata: [DONE]\n\n'), 450)
   })
-  const done = await turn.start()
+  const done = await turn.start(makeEvent({ tags: ['sc'] }))
   assert.equal(done.ok, false)
   assert.equal(turn.coordinator.llmState, status === 401 ? 'auth_failed' : 'cooldown')
+  assert.equal(turn.coordinator.pendingCount, 0)
   assert.equal(turn.context.getMemorySnapshot().pairs[0].ending, 'truncated')
   assert.deepEqual(turn.context.exportState().profiles, {})
   assert.deepEqual(turn.deviceCalls, ['submit', 'end', 'speak_done'])
@@ -595,12 +596,13 @@ for (const status of [429, 503]) test(`TurnCoordinator ${status} honors Retry-Af
   assert.deepEqual(turn.context.exportState().profiles, {})
 })
 
-test('TurnCoordinator retries a pending gift after real HTTP 429 cooldown', async t => {
+test('TurnCoordinator retries the unplayed SC before the pending gift after real HTTP 429 cooldown', async t => {
   let requests = 0
   const turn = await setupTurn(t, (request, response) => {
     request.resume()
     if (++requests === 1) {
-      turn.coordinator.schedule({ id: 'pending-gift', priority: 3, selected: makeEvent({ tags: ['gift'] }), others: [], arrived: performance.now() })
+      turn.window.accept(makeEvent({ id: 'gift', uid: '2002', tags: ['gift'] }))
+      turn.window.flush()
       response.writeHead(429, { 'Retry-After': '1' })
       response.end('rate limited')
     } else {
@@ -608,17 +610,38 @@ test('TurnCoordinator retries a pending gift after real HTTP 429 cooldown', asyn
       finishStream(response)
     }
   })
-  const first = await turn.start(makeEvent({ tags: ['guard'] }))
+  const first = await turn.start(makeEvent({ id: 'sc', tags: ['sc'] }))
   assert.equal(first.ok, false)
-  const next = once(turn.notices, 'speak_done', { signal: AbortSignal.timeout(2500) })
-  const [gift] = await next
-  assert.equal(gift.id, 'pending-gift')
-  assert.equal(gift.ok, true)
+  assert.equal(first.firstAudioMs, null)
+  const { waiting, recentPaid } = turn.coordinator.operatorStatus
+  assert.deepEqual(waiting.map(row => row.kind), ['sc', 'gift'])
+  assert.notEqual(waiting[0].id, first.id)
+  assert.equal(recentPaid.length, 0)
+  const [retry] = await once(turn.notices, 'speak_done', { signal: AbortSignal.timeout(2500) })
+  assert.equal(retry.id, waiting[0].id)
+  assert.equal(retry.ok, true)
+  await turn.coordinator.waitForActiveTurn()
+  assert.deepEqual(turn.context.getMemorySnapshot().pairs.map(p => p.eventId), ['sc', 'gift'])
   assert.equal(turn.coordinator.operatorStatus.failures, 0)
   assert.ok(turn.coordinator.operatorStatus.lastReplyAt)
-  assert.equal(turn.coordinator.operatorStatus.recentPaid[0].outcome, 'replied')
-  assert.equal(requests, 2)
+  assert.deepEqual(turn.coordinator.operatorStatus.recentPaid.map(row => row.outcome), ['replied', 'replied'])
+  assert.equal(requests, 3)
 })
+
+for (const prefix of ['你好', '[emotion:happy]']) {
+  test('HTTP 429 checks final caption delivery before retrying paid input: ' + prefix, async t => {
+    const turn = await setupTurn(t, (req, res) => {
+      req.resume()
+      writeDelta(res, prefix)
+      res.end('data: {"status":429,"error":{"code":429}}\n\n')
+    }, { async *synthesize() {}, blockedWords: ['你好呀'] })
+    const done = await turn.start(makeEvent({ tags: ['guard'] }))
+    const visible = prefix === '你好'
+    assert.equal(done.captionOnly, visible ? true : undefined)
+    assert.equal(turn.coordinator.pendingCount, visible ? 0 : 1)
+    assert.equal(turn.context.getMemorySnapshot().pairs[0]?.delivery, visible ? 'caption_only' : undefined)
+  })
+}
 
 test('TurnCoordinator 401/403 blocks subsequent LLM requests and filler triggers', async t => {
   let requests = 0
