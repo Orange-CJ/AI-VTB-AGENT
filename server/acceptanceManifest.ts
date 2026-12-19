@@ -1,15 +1,16 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstat, readFile, readdir, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { sha256File, type CosyWorkerInfo } from './CosyEngine'
+import { checkedFile, runtimeFiles, runtimeSources, supportFiles } from './runtimeFiles.mjs'
 import { sanitizeChildEnv } from './types'
 
 const bin = 'build/cosy-native/bin'
 export const cosyLibraries = ['cosyvoice.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll', 'ggml-cuda.dll'] as const
 const native = ['cosy-worker.exe', ...cosyLibraries]
-const standalone = ['build/process-loopback.exe', 'workers/device.py', 'workers/bili.py', 'workers/blivechat.py', 'workers/plugin-job.py']
+const standalone = ['build/process-loopback.exe', ...supportFiles]
 const required = [...native.map(name => bin + '/' + name), ...standalone, 'web/dist/index.html',
   'desktop/main.mjs', 'server/main.ts', 'contracts/index.ts']
 const digest = /^[0-9a-f]{64}$/u
@@ -20,30 +21,13 @@ async function inventory(root: string, executable: string) {
     throw new Error('清单核验需要明确指定 cosy-worker.exe 路径')
   const workerDir = dirname(resolve(root, executable))
   const files = new Map<string, string>()
-  async function visit(folder: string, name: string, include?: RegExp) {
-    const path = resolve(root, folder)
-    const dir = await lstat(path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error
-    })
-    if (!dir) return
-    if (!dir.isDirectory()) throw new Error('拒绝核验目录链接或非目录 ' + name)
-    for (const item of await readdir(path, { withFileTypes: true })) {
-      if (include && !include.test(item.name)) continue
-      const key = name + '/' + item.name
-      const file = join(path, item.name)
-      if (item.isFile()) files.set(key, await sha256File(file))
-      else if (item.isDirectory() && !include) await visit(file, key)
-      else throw new Error('拒绝核验链接或非普通文件 ' + key)
-    }
+  const nativeFiles = runtimeFiles(workerDir, bin, /(?:^cosy-worker\.exe|\.dll)$/iu, false)
+  for (const tree of [nativeFiles, runtimeFiles(resolve(root, 'web/dist'), 'web/dist'), runtimeSources(root)]) {
+    for await (const { key, file } of tree) files.set(key, await sha256File(file))
   }
-  await visit(workerDir, bin, /(?:^cosy-worker\.exe|\.dll)$/iu)
-  await visit('web/dist', 'web/dist')
-  for (const dir of ['contracts', 'server', 'desktop']) await visit(dir, dir, /\.(ts|mjs)$/u)
   for (const name of standalone) {
-    const file = resolve(root, name)
     try {
-      if (!(await lstat(file)).isFile()) throw new Error('拒绝核验非普通文件 ' + name)
-      files.set(name, await sha256File(file))
+      files.set(name, await sha256File(await checkedFile(root, name)))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }

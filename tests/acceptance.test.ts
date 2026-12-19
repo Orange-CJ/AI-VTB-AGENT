@@ -1,12 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, type ServerResponse } from 'node:http'
-import { mkdtemp, rm, readFile, writeFile, mkdir } from 'node:fs/promises'
+import { copyFile, mkdtemp, rm, readFile, writeFile, mkdir, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { audioFormat, type Sentence } from '../contracts/index'
 import { makeDummyConfig } from './fixtures'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { TTSPipeline } from '../server/TTSPipeline'
 import {
@@ -160,15 +160,24 @@ test('acceptance excludes alternate loopback spellings from remote evidence', ()
     assert.equal(isLoopbackEndpoint('https://' + host), false, host)
 })
 
-test('runtime manifest checks the configured executable directory, loopback and entire web tree', async t => {
+const candidateFiles = [
+  'package.json', 'tsconfig.json', 'workers/device.py', 'workers/bili.py', 'workers/blivechat.py', 'workers/plugin-job.py',
+  'tools/accept.mjs', 'tools/run-acceptance.ts', 'tools/speak.ts',
+  'plugins/meme-wiki/plugin.json', 'plugins/meme-wiki/index.mjs', 'plugins/meme-wiki/lookup.mjs', 'plugins/meme-wiki/entries.json',
+  'plugins/voice-input/plugin.json', 'plugins/voice-input/index.py', 'plugins/voice-input/sensevoice.py', 'plugins/voice-input/requirements.txt',
+  'plugins/vision-input/plugin.json', 'plugins/vision-input/index.py', 'plugins/vision-input/model.py', 'plugins/vision-input/windows.py',
+]
+
+test('runtime manifest checks the executable directory, loopback, nested sources and entire web tree', async t => {
   const root = await mkdtemp(join(tmpdir(), 'vtuber-manifest-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const out = join(root, 'expected.json')
   const bin = 'build/cosy-native/bin/'
   const exe = bin + 'cosy-worker.exe'
   for (const name of [exe, ...['cosyvoice', 'ggml', 'ggml-base', 'ggml-cpu', 'ggml-cuda'].map(s => bin + s + '.dll'),
-    'workers/device.py', 'workers/bili.py', 'workers/blivechat.py', 'workers/plugin-job.py', 'build/process-loopback.exe',
-    'server/main.ts', 'desktop/main.mjs', 'contracts/index.ts', 'web/dist/index.html', 'web/dist/assets/app.js']) {
+    ...candidateFiles, 'build/process-loopback.exe',
+    'server/main.ts', 'desktop/main.mjs', 'contracts/index.ts', 'web/dist/index.html', 'web/dist/assets/app.js',
+    'server/turn/stream/chunk.ts', 'desktop/shell/entry.mjs', 'contracts/wire/frame.ts', 'server/turn/ignore.json']) {
     await mkdir(dirname(join(root, name)), { recursive: true })
     await writeFile(join(root, name), name)
   }
@@ -179,6 +188,15 @@ test('runtime manifest checks the configured executable directory, loopback and 
   assert.equal(initial.sha256, snapshot.sha256)
   await assert.rejects(verifyRuntime(out, 'cosy-worker.exe', root), /路径/)
   assert.equal((await verifyRuntime(out, 'other/cosy-worker.exe', root)).matched, false)
+  await rm(join(root, 'plugins/voice-input/sensevoice.py'))
+  await assert.rejects(snapshotRuntime(join(root, 'partial.json'), root), /sensevoice\.py/)
+  await writeFile(join(root, 'plugins/meme-wiki/entries.json'), 'edited')
+  await writeFile(join(root, 'plugins/vision-input/plugin.json'), 'edited')
+  await writeFile(join(root, 'tools/speak.ts'), 'edited')
+  await writeFile(join(root, 'server/turn/stream/chunk.ts'), 'changed')
+  await writeFile(join(root, 'server/turn/ignore.json'), 'ignored')
+  await writeFile(join(root, 'contracts/wire/extra.ts'), 'new')
+  await rm(join(root, 'desktop/shell/entry.mjs'))
   await rm(join(root, 'build/process-loopback.exe'))
   await writeFile(join(root, bin, 'ggml-cuda.dll'), 'old')
   await writeFile(join(root, bin, 'stale.dll'), 'extra')
@@ -186,9 +204,10 @@ test('runtime manifest checks the configured executable directory, loopback and 
   await writeFile(join(root, 'server/main.ts'), 'stale')
   const result = await verifyRuntime(out, exe, root)
   assert.equal(result.matched, false)
-  assert.deepEqual(result.missing, ['build/process-loopback.exe'])
-  assert.deepEqual(result.changed, [bin + 'ggml-cuda.dll', 'server/main.ts', 'web/dist/assets/app.js'])
-  assert.deepEqual(result.extra, [bin + 'stale.dll'])
+  assert.deepEqual(result.missing, ['build/process-loopback.exe', 'desktop/shell/entry.mjs', 'plugins/voice-input/sensevoice.py'])
+  assert.deepEqual(result.changed, [bin + 'ggml-cuda.dll', 'plugins/meme-wiki/entries.json', 'plugins/vision-input/plugin.json',
+    'server/main.ts', 'server/turn/stream/chunk.ts', 'tools/speak.ts', 'web/dist/assets/app.js'])
+  assert.deepEqual(result.extra, [bin + 'stale.dll', 'contracts/wire/extra.ts'])
   const configPath = join(root, 'doctor.json')
   await writeFile(configPath, JSON.stringify(makeDummyConfig({
     python: join(root, 'no-such-python'), ttsExecutable: exe, cosyBackend: 'CPU',
@@ -207,6 +226,43 @@ test('runtime manifest checks the configured executable directory, loopback and 
   await assert.rejects(snapshotRuntime(join(root, 'bad.json'), root), /缺少/)
   await writeFile(out, '{"version":1,"files":{}}')
   await assert.rejects(verifyRuntime(out, exe, root), /清单/)
+})
+
+test('candidate staging preserves nested source paths and rejects directory links like the manifest', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'vtuber-stage-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  for (const dir of ['server/turn/stream', 'contracts/wire', 'desktop/shell', 'tools', 'out', 'bad'])
+    await mkdir(join(root, dir), { recursive: true })
+  for (const script of ['server/runtimeFiles.mjs', 'tools/stage-sources.mjs'])
+    await copyFile(script, join(root, script))
+  const files = ['server/turn/stream/index.ts', 'contracts/wire/index.ts', 'desktop/shell/index.mjs', ...candidateFiles]
+  const ignored = ['server/turn/private.json', 'plugins/voice-input/model.onnx', 'plugins/meme-wiki/personal.json', '.env', 'config.local.json']
+  for (const file of [...files, ...ignored]) {
+    await mkdir(dirname(join(root, file)), { recursive: true })
+    await writeFile(join(root, file), file)
+  }
+  const stage = (target: string) => execFileSync(process.execPath, ['tools/stage-sources.mjs', target],
+    { cwd: root, stdio: 'pipe', windowsHide: true })
+  assert.throws(() => stage('server/turn'), /候选目录/)
+  stage('out')
+  for (const file of files) assert.equal(await readFile(join(root, 'out', file), 'utf8'), file)
+  for (const file of ignored) await assert.rejects(readFile(join(root, 'out', file)), { code: 'ENOENT' })
+  await t.test('junction is never followed', async t => {
+    try {
+      await symlink(join(root, 'contracts'), join(root, 'server/turn/linked'), 'junction')
+    } catch (error) {
+      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+      return t.skip('Windows denied fixture junction creation')
+    }
+    assert.throws(() => stage('bad'), /链接/)
+    await assert.rejects(snapshotRuntime(join(root, 'bad.json'), root), /链接/)
+    await rm(join(root, 'server/turn/linked'))
+    await rm(join(root, 'plugins/meme-wiki'), { recursive: true })
+    await symlink(join(root, 'out/plugins/meme-wiki'), join(root, 'plugins/meme-wiki'), 'junction')
+    await mkdir(join(root, 'linked-plugin'))
+    assert.throws(() => stage('linked-plugin'), /链接/)
+    await assert.rejects(snapshotRuntime(join(root, 'linked.json'), root), /链接/)
+  })
 })
 
 test('doctor reports missing audio files and the selected voice before opening hardware', async t => {
