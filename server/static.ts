@@ -1,17 +1,18 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { constants } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
-import { resolve, extname, sep } from 'node:path'
+import { resolve, extname, posix, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { modelAssetRoots, resolveModelFile } from './modelAssets'
 
-export async function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {
-  return serveStaticWithCanonicalPath(req, res, pathname, realpath)
+export async function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string, dev = false): Promise<void> {
+  return serveStaticWithCanonicalPath(req, res, pathname, realpath, dev)
 }
 
 /** Test-only hook allowing canonical path resolution when OS symlink/junction creation is denied. */
 export async function serveStaticWithCanonicalPath(
   req: IncomingMessage, res: ServerResponse, pathname: string,
-  canonicalPath: (path: string) => Promise<string>
+  canonicalPath: (path: string) => Promise<string>, dev = false
 ): Promise<void> {
   const distDir = resolve('web/dist')
   const path = resolve(
@@ -24,7 +25,19 @@ export async function serveStaticWithCanonicalPath(
     return
   }
   try {
-    const [root, actual] = await Promise.all([canonicalPath(distDir), canonicalPath(path)])
+    const normalized = dev && posix.normalize(pathname)
+    let root, actual
+    if (normalized && normalized.startsWith('/models/')) {
+      const file = await resolveModelFile(normalized, modelAssetRoots(dev), canonicalPath)
+      if (!file) {
+        res.writeHead(404).end()
+        return
+      }
+      root = file.root
+      actual = file.actual
+    } else {
+      [root, actual] = await Promise.all([canonicalPath(distDir), canonicalPath(path)])
+    }
     if (!actual.startsWith(root + sep)) {
       res.writeHead(404)
       res.end()
@@ -82,7 +95,7 @@ export async function serveStaticWithCanonicalPath(
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ERR_STREAM_PREMATURE_CLOSE' && res.destroyed) return
     if (code !== 'ENOENT' && code !== 'EISDIR' && code !== 'ENOTDIR' &&
-        code !== 'EINVAL' && code !== 'ENAMETOOLONG') throw error
+        code !== 'EINVAL' && code !== 'ENAMETOOLONG' && code !== 'ELOOP') throw error
     res.writeHead(404)
     res.end('先执行 npm run build；开发使用 http://127.0.0.1:5173')
   }

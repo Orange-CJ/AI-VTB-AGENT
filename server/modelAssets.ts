@@ -1,9 +1,41 @@
-import { readFile, realpath, stat } from 'node:fs/promises'
-import { dirname, resolve, sep } from 'node:path'
+import { lstat, readFile, realpath, stat } from 'node:fs/promises'
+import { dirname, posix, resolve, sep } from 'node:path'
 import { parseEmotionConfig } from '../contracts/index'
 import { decodeModelPath, MAX_MODEL_JSON_BYTES, parseModelReferences } from '../contracts/modelAssets.mjs'
 
 export type ModelAssetValidation = { ok: true } | { ok: false; reason: string }
+
+export function modelAssetRoots(dev: boolean): readonly string[] {
+  return dev ? ['web/public', 'web/dist'] : ['web/dist']
+}
+
+/** The first tree containing models/<id> owns the entire model, including optional files. */
+export async function resolveModelFile(
+  pathname: string, roots: readonly string[], canonicalPath: (path: string) => Promise<string> = realpath,
+) {
+  if (!pathname.startsWith('/models/') || /[\\:]/u.test(pathname)) return null
+  const id = pathname.split('/')[2]
+  if (!id) return null
+  for (const [index, directory] of roots.entries()) {
+    const base = resolve(directory)
+    const models = resolve(base, 'models')
+    if (index < roots.length - 1) {
+      try {
+        await lstat(resolve(models, id))
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
+    }
+    const [root, modelsRoot] = await Promise.all([canonicalPath(base), canonicalPath(models)])
+    if (!modelsRoot.startsWith(root + sep)) return null
+    if (roots.length > 1 && ((await lstat(base)).isSymbolicLink() || modelsRoot !== resolve(root, 'models'))) return null
+    const actual = await canonicalPath(resolve(models, '.' + pathname.slice('/models'.length)))
+    if (!actual.startsWith(modelsRoot + sep)) return null
+    return { root, actual }
+  }
+  return null
+}
 
 function modelPathError(error: unknown): ModelAssetValidation {
   const code = (error as NodeJS.ErrnoException).code
@@ -22,7 +54,7 @@ function modelPathError(error: unknown): ModelAssetValidation {
  */
 export async function validateModelAssets(
   modelUrl: string,
-  roots: readonly string[] = ['web/dist']
+  roots: readonly string[] = modelAssetRoots(false)
 ): Promise<ModelAssetValidation> {
   if (typeof modelUrl !== 'string' || modelUrl.length === 0 || modelUrl.length > 512) {
     return { ok: false, reason: '模型路径无效' }
@@ -32,31 +64,11 @@ export async function validateModelAssets(
     return { ok: false, reason: '模型必须位于 /models/ 下并以 .model3.json 结尾' }
   }
 
-  for (const root of roots) {
-    let modelsRoot: string
-    try {
-      const rootReal = await realpath(root)
-      modelsRoot = await realpath(resolve(rootReal, 'models'))
-      if (!modelsRoot.startsWith(rootReal + sep)) return { ok: false, reason: '模型路径越界' }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
-      return modelPathError(error)
-    }
-    const candidate = resolve(modelsRoot, '.' + pathname.slice('/models'.length))
-    if (!candidate.startsWith(modelsRoot + sep)) {
-      return { ok: false, reason: '模型路径越界' }
-    }
-    let modelActual: string, modelInfo
-    try {
-      modelActual = await realpath(candidate)
-      if (!modelActual.startsWith(modelsRoot + sep)) {
-        return { ok: false, reason: '模型路径越界' }
-      }
-      modelInfo = await stat(modelActual)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
-      return modelPathError(error)
-    }
+  try {
+    const file = await resolveModelFile(posix.normalize(pathname), roots)
+    if (!file) return { ok: false, reason: '模型路径越界' }
+    const modelActual = file.actual
+    const modelInfo = await stat(modelActual)
     if (!modelInfo.isFile()) {
       return { ok: false, reason: '模型路径不是有效文件' }
     }
@@ -128,7 +140,9 @@ export async function validateModelAssets(
     }
 
     return { ok: true }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      return { ok: false, reason: '模型文件不存在或尚未构建到静态目录' }
+    return modelPathError(error)
   }
-
-  return { ok: false, reason: '模型文件不存在或尚未构建到静态目录' }
 }

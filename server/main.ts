@@ -17,7 +17,7 @@ import {
   writeStageReady,
 } from './config'
 import { parseLaunchArgs } from './config-source.mjs'
-import { validateModelAssets } from './modelAssets'
+import { modelAssetRoots, validateModelAssets } from './modelAssets'
 import { decodeControl, decodeStageState, StandaloneWSServer } from './StandaloneWSServer'
 import { Metrics } from './Metrics'
 import { kernelGraceMs, shutdownMs } from '../contracts/shutdown.mjs'
@@ -77,7 +77,7 @@ if (demoEnabled || managed) {
 
 const metrics = new Metrics()
 
-const modelRoots = dev ? ['web/dist', 'web/public'] : ['web/dist']
+const modelRoots = modelAssetRoots(dev)
 await loadDotEnv()
 const eventTokens = replay === null ? externalTokens(process.env.VTUBER_EVENT_TOKENS) : new Map<string, Buffer>()
 const config = await loadConfig(options.get('--config'), explicitPort)

@@ -667,7 +667,7 @@ export class StandaloneWSServer {
       res.end()
       return
     }
-    await serveStatic(req, res, pathname)
+    await serveStatic(req, res, pathname, this.options.dev)
   }
   get boundPort(): number {
     return this.port

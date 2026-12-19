@@ -4,7 +4,11 @@ import { once } from 'node:events'
 import { mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
+import { Metrics } from '../server/Metrics'
+import { modelAssetRoots, validateModelAssets } from '../server/modelAssets'
+import { StandaloneWSServer } from '../server/StandaloneWSServer'
 import { serveStatic, serveStaticWithCanonicalPath } from '../server/static'
+import { baseSettings } from './fixtures'
 import { temporaryProject } from './fixtures/workspace'
 
 test('static service keeps model ETag and rejects traversal and linked files outside dist', async t => {
@@ -58,4 +62,46 @@ test('static service keeps model ETag and rejects traversal and linked files out
   assert.equal((await fetch(origin + path + '/linked/outside.json')).status, 404)
   if (canonicalPath !== null) assert.equal(simulatedResolutions, 1)
   assert.equal((await fetch(origin + '/..%2f..%2foutside.json')).status, 403)
+})
+
+test('development serves the same complete model directory it validates, preferring newly imported files', async t => {
+  const root = await temporaryProject(t)
+  const server = new StandaloneWSServer({
+    dev: true, settings: baseSettings, token: 'bootstrap', metrics: new Metrics(),
+    onCommand: async () => {}, voices: [], modelUrl: '',
+  })
+  await server.listen(0)
+  t.after(() => server.close())
+  const origin = 'http://127.0.0.1:' + server.boundPort
+  const get = (path: string) => fetch(origin + path)
+  const roots = modelAssetRoots(true)
+  const write = async (tree: string, id: string) => {
+    const dir = join(root, 'web', tree, 'models', id)
+    await mkdir(join(dir, 'textures'), { recursive: true })
+    await writeFile(join(dir, 'a.model3.json'), JSON.stringify({
+      Version: 3, FileReferences: { Moc: 'a.moc3', Textures: ['textures/a.png'] },
+    }))
+    await writeFile(join(dir, 'a.moc3'), tree)
+    await writeFile(join(dir, 'textures/a.png'), tree)
+  }
+  await write('dist', 'old')
+  await write('public', 'new')
+  for (const [id, tree] of [['old', 'dist'], ['new', 'public']]) {
+    const url = '/models/' + id + '/a.model3.json'
+    assert.deepEqual(await validateModelAssets(url, roots), { ok: true })
+    assert.equal((await get(url)).status, 200)
+    assert.equal(await (await get('/models/' + id + '/a.moc3')).text(), tree)
+  }
+  assert.equal((await validateModelAssets('/models/new/a.model3.json')).ok, false)
+  await writeFile(join(root, 'web/public/private.txt'), 'private')
+  assert.equal((await get('/private.txt')).status, 404)
+  await write('dist', 'new')
+  assert.equal(await (await get('/models/new/textures/a.png')).text(), 'public')
+  // An incomplete new import must not silently mix with a stale build.
+  await writeFile(join(root, 'web/public/models/new/a.model3.json'), JSON.stringify({
+    Version: 3, FileReferences: { Moc: 'a.moc3', Textures: ['old.png'] },
+  }))
+  await writeFile(join(root, 'web/dist/models/new/old.png'), 'old')
+  assert.equal((await validateModelAssets('/models/new/a.model3.json', roots)).ok, false)
+  assert.equal((await get('/models/new/old.png')).status, 404)
 })
