@@ -122,6 +122,28 @@ test('prepare-assets CLI rejects ambiguous options before writes and still accep
   assert.equal(await readFile(join(output, 'live2dcubismcore.min.js'), 'utf8'), mockCoreScript)
 })
 
+test('model-only import does not execute, overwrite or copy an installed Core', async t => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'vtuber-model-only-'))
+  t.after(() => rm(rootDir, { recursive: true, force: true }))
+  const source = join(rootDir, 'avatar')
+  const installed = join(rootDir, 'dependencies/live2d')
+  await mkdir(source)
+  await mkdir(installed, { recursive: true })
+  const core = join(installed, 'live2dcubismcore.min.js')
+  const script = 'throw new Error("never run this in Node")'
+  await writeFile(core, script)
+  await writeFile(join(source, 'avatar.model3.json'), JSON.stringify({
+    Version: 3, FileReferences: { Moc: 'avatar.moc3', Textures: ['tex.png'] },
+  }))
+  await writeFile(join(source, 'avatar.moc3'), 'model')
+  await writeFile(join(source, 'tex.png'), 'texture')
+  const result = await runPrepareAssets(['--model-dir', source], { rootDir })
+  assert.equal(result.model, '/models/avatar/avatar.model3.json')
+  assert.equal(result.coreSha256, null)
+  assert.equal(await readFile(core, 'utf8'), script)
+  await assert.rejects(stat(join(rootDir, 'web/public/live2dcubismcore.min.js')), { code: 'ENOENT' })
+})
+
 test('M15 prepare rejects overlapping trees and linked outputs before mutating the model or config', async t => {
   const rootDir = await mkdtemp(join(tmpdir(), 'vtuber-asset-boundary-'))
   t.after(() => rm(rootDir, { recursive: true, force: true }))

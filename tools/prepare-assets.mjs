@@ -564,23 +564,25 @@ async function prepareInputs(rootDir, options) {
   const modelDirectory = options.get('--model-dir') ?? null
   const ref = options.get('--ref')
   if (emotionMapOption !== null && modelDirectory === null) throw new Error('--emotion-map requires --model-dir')
-  if (!coreOption && !ref) throw new Error('请通过 --core 指定 Cubism Core 文件，或通过 --ref 指定参考仓库。')
+  if (!coreOption && !ref && !modelDirectory) throw new Error('请指定 --model-dir、--core 或 --ref。')
   const vendor = ref ? resolve(rootDir, ref, 'live2d-pet/packages/plugin/vendor') : null
-  const corePath = coreOption ? resolve(coreOption) : join(vendor ?? '', 'live2dcubismcore.min.js')
+  const corePath = coreOption ? resolve(coreOption) : vendor ? join(vendor, 'live2dcubismcore.min.js') : null
   const licensePath = licenseOption
     ? resolve(licenseOption)
     : vendor
       ? join(vendor, 'LICENSE-live2d-core.txt')
       : null
 
-  /** @type {Buffer} */
-  let coreBytes
-  try {
-    coreBytes = await readFile(corePath)
-  } catch {
-    throw new Error(
-      `未找到 live2dcubismcore.min.js（查找路径：${corePath}）。请从 Live2D 官方 Cubism SDK for Web 下载后，通过 --core <path/to/live2dcubismcore.min.js> 指定路径，或通过 --ref 指定包含 vendor 目录的本地参考仓库。`
-    )
+  // Only explicitly supplied, trusted local scripts are eligible for Node-side reflection.
+  // A model-only import must never execute JavaScript from a dropped archive.
+  /** @type {Buffer | null} */
+  let coreBytes = null
+  if (corePath) {
+    try {
+      coreBytes = await readFile(corePath)
+    } catch (error) {
+      throw new Error('无法读取 live2dcubismcore.min.js，请检查 --core 或 --ref 指定的路径。', { cause: error })
+    }
   }
 
   /** @type {Buffer | null} */
@@ -597,8 +599,8 @@ async function prepareInputs(rootDir, options) {
 
   /** @type {Record<string, any>} */
   const manifest = {
-    source: basename(corePath),
-    coreSha256: createHash('sha256').update(coreBytes).digest('hex'),
+    source: corePath ? basename(corePath) : null,
+    coreSha256: coreBytes ? createHash('sha256').update(coreBytes).digest('hex') : null,
     coreVersion: null,
     model: null,
     emotionMap: null,
@@ -696,13 +698,7 @@ async function prepareInputs(rootDir, options) {
       }
     }
 
-    const inspected = await inspectMocWithCore(coreBytes, sourceMocFile)
-    manifest.coreVersion = inspected.coreVersion
-    manifest.parameters = inspected.parameters
-    manifest.parameterRanges = inspected.parameterRanges
-    manifest.drawableCount = inspected.drawableCount
-    manifest.maskedDrawableCount = inspected.maskedDrawableCount
-    manifest.maskContextCount = inspected.maskContextCount
+    if (coreBytes) Object.assign(manifest, await inspectMocWithCore(coreBytes, sourceMocFile))
     manifest.model = modelUrl
 
     if (
@@ -798,6 +794,8 @@ export async function runPrepareAssets(argv = process.argv.slice(2), runOptions 
       }
       await rename(candidate, target)
       undo.push(() => rename(target, candidate))
+    }
+    if (preparedModel && coreBytes) {
       await mkdir(join(rootDir, 'web/src'), { recursive: true })
       await publishFile(
         'web/src/modelParams.generated.ts',
@@ -805,7 +803,12 @@ export async function runPrepareAssets(argv = process.argv.slice(2), runOptions 
       )
     }
     await mkdir(join(rootDir, 'web/public/licenses'), { recursive: true })
-    await publishFile('web/public/live2dcubismcore.min.js', coreBytes)
+    if (coreBytes) {
+      const installed = 'dependencies/live2d/live2dcubismcore.min.js'
+      const replace = await checkOutput(join(rootDir, 'dependencies')) &&
+        await checkOutput(join(rootDir, 'dependencies/live2d')) && await checkOutput(join(rootDir, installed))
+      await publishFile(replace ? installed : 'web/public/live2dcubismcore.min.js', coreBytes)
+    }
     if (licenseBytes !== null) await publishFile('web/public/licenses/LICENSE-live2d-core.txt', licenseBytes)
     await publishFile('web/public/assets-manifest.json', JSON.stringify(manifest, null, 2))
 
