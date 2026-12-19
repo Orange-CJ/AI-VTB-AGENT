@@ -67,52 +67,87 @@ function planTask(plan: string) {
   const key = summaryMatchKey(planKey(plan))
   const note = key.match(/\(([^()]*)\)$/u)
   const main = note ? key.slice(0, note.index) : key
-  const amount = main.match(quantity)
-  const count = amount?.[0]
+  const count = main.match(quantity)?.[0]
   const task = count && main.endsWith(count) ? main.slice(0, -count.length) : main
   const word = task.match(/[a-zA-Z][a-zA-Z0-9_]*$/u)?.[0]
-  const target = word ?? Array.from(task).slice(-2).join('')
+  const delivery = task.match(/给([^给]+)$/u)?.[1]
+  const instruction = !delivery && task.match(/(?:^|周[一二三四五六日天]|下次|明天)([寄送还借买交带造做写发].+)$/u)?.[1]
+  const target = instruction || word || Array.from(task).slice(-2).join('')
   const context = task.slice(0, -target.length)
-  // The verb may be in the target (送书), in the prefix (寄包裹), or absent (两瓶蜂蜜).
-  const recipient = context.slice(0, amount?.index).match(/给([^给]+?)(?:[寄送还借买交带造做写发].*)?$/u)?.[1]
-  return { note: note?.[1], count, word, target, context, recipient }
+  return { note: note?.[1], count, word, target, context, delivery, instruction }
 }
 
-function namesRecipient(raw: string, evidence: string, recipient: string, target: string) {
-  // Check both boundaries in the source, so quoting 小明收到 from 张小明收到 cannot change the recipient.
-  const source = summaryMatchKey(raw)
+function withoutCount(text: string) {
+  const amount = text.match(quantity)
+  return amount?.index === 0 ? text.slice(amount[0].length) : text
+}
+
+// Match the whole item. 苹果手机壳 and 包裹的快递单 do not settle 苹果手机 or 包裹.
+function startsItem(text: string, target: string) {
+  const item = withoutCount(text)
+  return item.toLowerCase().startsWith(target.toLowerCase()) &&
+    /^(?:$|[了啦喽啊呢和]|的(?:计划|约定|任务|承诺)|已经?|刚|终于|完成|办妥|搞定|取消|作废|改成|改为|签收|收到|交付)/u.test(item.slice(target.length))
+}
+
+function matchesDelivery(source: string, evidence: string, delivery: string) {
+  // Check name and item boundaries in the original clause, even for a shorter quote.
   const start = source.indexOf(evidence)
-  const offset = evidence.indexOf(recipient)
-  if (start < 0 || offset < 0) return false
-  const before = source.slice(0, start + offset)
-  const after = source.slice(start + offset + recipient.length)
-  const item = target.replace(/^[寄送还借买交]/u, '')
-  const theirItem = after.startsWith('的') && after.slice(1).replace(quantity, '').startsWith(item)
-  if (before.endsWith('给')) {
-    // A designated recipient and the person reporting receipt may differ.
-    if (/(?:收到|签收)[^,]*给$/u.test(before) || /,.*(?:收到|签收)/u.test(after)) return false
-    return !after || theirItem || after.startsWith(target) || after.match(quantity)?.index === 0 ||
-      /^[寄送还借买交带造做写发了啦,]/u.test(after)
+  if (start < 0) return false
+  function matches(name: string, verb: string, item: string) {
+    const offset = evidence.indexOf(name)
+    if (!name || !item || offset < 0 || !evidence.toLowerCase().includes(item.toLowerCase())) return false
+    const before = source.slice(0, start + offset)
+    const after = source.slice(start + offset + name.length).split(/[,、]/u, 1)[0]
+    const theirItem = after.startsWith('的') && startsItem(after.slice(1), item) &&
+      (!verb || after.includes(verb) || /收到|签收|交付/u.test(after) || superseded.test(evidence))
+    if (before.endsWith('给')) {
+      if (/(?:收到|签收)[^,]*给$/u.test(before)) return false
+      if (!after || /^[了啦]/u.test(after)) {
+        const at = before.lastIndexOf(item)
+        return at >= 0 && /^(?:终于|已经|已|刚刚|刚)?(?:[建造做买]好)?(?:交|寄|送|还)给$/u.test(before.slice(at + item.length))
+      }
+      if (theirItem) return true
+      const action = after.replace(/^(?:已经|终于|刚刚|已|刚)/u, '')
+      if (!action.startsWith(verb)) return false
+      const direct = action.slice(verb.length)
+      return startsItem(direct, item) || startsItem(direct.replace(/^[好完到清妥出掉齐]?[了的]?/u, ''), item)
+    }
+    if (!/(?:^|[,:“「]|今天|昨天|刚才|被|收件人|周[一二三四五六日天])$/u.test(before)) return false
+    const receipt = after.match(/^(?:今天|昨天|终于|确认|已经|刚刚|已|刚|顺利){0,3}(?:收到|签收)了?/u)
+    if (!receipt) return theirItem
+    const received = after.slice(receipt[0].length)
+    const qualifier = '我' + verb + '的'
+    return startsItem(received, item) ||
+      (!!verb && received.startsWith(qualifier) && startsItem(received.slice(qualifier.length), item))
   }
-  return /(?:^|[,:“「]|今天|昨天|刚才|被|周[一二三四五六日天])$/u.test(before) &&
-    (theirItem || /^(?:今天|昨天|终于|确认|已经|刚刚|已|刚){0,3}(?:收到|签收)/u.test(after))
+
+  // Neither the first nor the last verb character is necessarily the action
+  // (阿发寄包裹, 小明买发卡). Require the same split to explain both name and item.
+  for (const action of delivery.matchAll(/[寄送还借买交带造做写发]/gu)) {
+    if (matches(delivery.slice(0, action.index), action[0], withoutCount(delivery.slice(action.index + 1)))) return true
+  }
+  const amount = delivery.match(quantity)
+  return !!amount && matches(delivery.slice(0, amount.index), '', withoutCount(delivery.slice(amount.index)))
 }
 
-function identifies(tasks: ReturnType<typeof planTask>[], index: number, quote: string, raw: string) {
-  const { note, count, word, target, context, recipient } = tasks[index]
+function identifies(tasks: ReturnType<typeof planTask>[], index: number, quote: string, source: string) {
+  const { note, count, word, target, context, delivery, instruction } = tasks[index]
   const evidence = summaryMatchKey(quote)
   const quotedCount = evidence.match(quantity)?.[0]
   if (!target || (count && quotedCount && quotedCount !== count)) return false
   if (word) {
     const tokens = quote.normalize('NFKC').match(/[a-zA-Z0-9_]+/gu)
     if (!tokens?.some(token => token.toLowerCase() === word.toLowerCase())) return false
-  } else if (!evidence.includes(target)) {
-    // 寄书 → 书已经寄出. Require the action, object and original context together.
-    const [verb, item] = Array.from(target)
-    if (!item || !/[寄送还借买交]/u.test(verb) || !related(context, evidence) ||
-        !evidence.replace(/已经|终于|刚刚|已|刚/gu, '').includes(item + verb)) return false
   }
-  if (recipient && !namesRecipient(raw, evidence, recipient, target)) return false
+  const at = evidence.toLowerCase().indexOf(target.toLowerCase())
+  if (delivery) {
+    if (!matchesDelivery(source, evidence, delivery)) return false
+  } else if (at < 0) {
+    // 寄书 → 书已经寄出. Require the action, object and original context together.
+    const [verb, item, extra] = Array.from(target)
+    if (!item || extra || !/[寄送还借买交]/u.test(verb) || !related(context, evidence) ||
+        !evidence.replace(/已经|终于|刚刚|已|刚/gu, '').includes(item + verb)) return false
+  } else if (instruction && !startsItem(source.slice(source.indexOf(evidence) + at), target)) return false
   if (Array.from(context).length >= 6 && !related(context, evidence)) return false
   return tasks.every((peer, i) => {
     if (i === index || peer.target.toLowerCase() !== target.toLowerCase()) return true
@@ -125,27 +160,22 @@ function identifies(tasks: ReturnType<typeof planTask>[], index: number, quote: 
 const resolved = /完成|办妥|搞定|还清|两清|收到|签收|交付|交给.{0,8}了|[好完到清妥出掉齐][了啦喽]|[已刚].{0,8}[好完到清妥出掉齐]/u
 const superseded = /取消|作废|改成|改为|不用再|不必再/u
 const uncertain = /没|未|无法|无力|难以|并非|不(?:能|会|曾|算|是|确定)|可能|差一?(?:点|步|口气)|差不多|还差|只差|几乎|险些|快要|(?<!很)快完成|即将|仍欠|还欠|还得|还要|如果|假如|要是|等到|打算|准备|将要|[吗？?]/u
-const deniedChange = /(?:别|不(?:要|会|能|是|想|用|必)|禁止)(?:再|说|去)?(?:取消|作废|改成|改为|不用再|不必再)/u
+const deniedChange = /(?:别|不(?:要|会|能|是|想|用|必)?|禁止)(?:再|说|去)?(?:取消|作废|改成|改为|不用再|不必再)|(?:取消|作废|修改|更改)(?:不[了掉成]|[^,]*失败|无效)/u
 const reminder = /还在等|仍在等|继续|还得补|还是.+[？?]|要不要/u
 type PlanSource = Pick<ChatPair, 'ask' | 'said' | 'delivery'>
 
-// Keep the verbatim source check so a positive substring of a denial is never enough.
-function closureEvidence(raw: string, quote: string) {
-  if (!raw.includes(quote)) return
-  const s = summaryMatchKey(raw)
-  if (!superseded.test(quote)) {
-    if (resolved.test(quote) && !uncertain.test(s) && !/明天|下次|将来/u.test(s)) return quote
-    return
-  }
-  if (deniedChange.test(s)) return
-  if (!uncertain.test(s)) return quote
+// Check denials in the whole statement so quoting only the positive substring cannot close a plan.
+function hasResult(source: string, clause: string) {
+  if (!superseded.test(clause))
+    return resolved.test(clause) && !uncertain.test(source) && !/明天|下次|将来|记得给|别忘了?给/u.test(source)
+  if (deniedChange.test(source)) return false
+  if (!uncertain.test(source)) return true
 
   // In “还没寄，不用再给甲寄书了” only the progress report is negative.
   // Require the cancellation clause to identify the task independently.
-  const [progress, ...rest] = s.split(',')
-  if (!rest.length || superseded.test(progress) || /(?:没(?:有)?|未)(?:说|提|要求|同意|决定)/u.test(progress)) return
-  if (uncertain.test(progress.replace(/(?:没|未)(?=.)/u, '')) || rest.some(part => uncertain.test(part))) return
-  return quote.split(/[,，]/u).find(clause => superseded.test(clause))
+  const [progress, ...rest] = source.split(',')
+  if (!rest.length || superseded.test(progress) || /(?:没(?:有)?|未)(?:说|提|要求|同意|决定)/u.test(progress)) return false
+  return !uncertain.test(progress.replace(/(?:没|未)(?=.)/u, '')) && !rest.some(part => uncertain.test(part))
 }
 
 function updatePlans(plans: string[], close: unknown, add: unknown, short: string[] | undefined,
@@ -156,8 +186,11 @@ function updatePlans(plans: string[], close: unknown, add: unknown, short: strin
     const n = Number(key)
     if (!/^[1-9]\d*$/u.test(key) || n > plans.length) throw new SummaryFormatError()
     const supported = batch.some(({ ask }) => ask.split(/[。！!；;\n]/u).some(raw => {
-      const evidence = closureEvidence(raw, quote)
-      return evidence && identifies(tasks, n - 1, evidence, raw)
+      if (!raw.includes(quote)) return false
+      // The result, recipient and item must occur together, even in a longer verbatim quote.
+      const source = summaryMatchKey(raw)
+      return quote.split(/[,，、]/u).some(clause =>
+        hasResult(source, clause) && identifies(tasks, n - 1, clause, source))
     }))
     if (supported) closed.add(n)
   }
