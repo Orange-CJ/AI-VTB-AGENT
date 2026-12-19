@@ -2,10 +2,14 @@ import { lstat, readFile, realpath, stat } from 'node:fs/promises'
 import { dirname, posix, resolve, sep } from 'node:path'
 import { parseEmotionConfig } from '../contracts/index'
 import { decodeModelPath, MAX_MODEL_JSON_BYTES, parseModelReferences } from '../contracts/modelAssets.mjs'
+import { portableDataDir } from './config-source.mjs'
 
 export type ModelAssetValidation = { ok: true } | { ok: false; reason: string }
 
+export const portableWeb = portableDataDir && resolve(portableDataDir, 'web/public')
+
 export function modelAssetRoots(dev: boolean): readonly string[] {
+  if (portableWeb) return [portableWeb]
   return dev ? ['web/public', 'web/dist'] : ['web/dist']
 }
 
@@ -29,7 +33,9 @@ export async function resolveModelFile(
     }
     const [root, modelsRoot] = await Promise.all([canonicalPath(base), canonicalPath(models)])
     if (!modelsRoot.startsWith(root + sep)) return null
-    if (roots.length > 1 && ((await lstat(base)).isSymbolicLink() || modelsRoot !== resolve(root, 'models'))) return null
+    if (portableDataDir && base === portableWeb && root !== resolve(await canonicalPath(portableDataDir), 'web/public')) return null
+    if ((roots.length > 1 || base === portableWeb) &&
+        ((await lstat(base)).isSymbolicLink() || modelsRoot !== resolve(root, 'models'))) return null
     const actual = await canonicalPath(resolve(models, '.' + pathname.slice('/models'.length)))
     if (!actual.startsWith(modelsRoot + sep)) return null
     return { root, actual }

@@ -59,6 +59,21 @@ test('CLI preserves isolated desktop options and audit when starting a managed k
   assert.throws(() => parseDesktopArgs(['--no-kernel', '--demo', '--demo-audit']), /--demo-audit/)
 })
 
+test('packaged desktop has no script operand and preserves split options for the managed kernel', () => {
+  const args = ['--port', '19119', '--config', 'config dir/test.json', '--runtime-dir', 'state dir']
+  const packaged = (...argv: string[]) => desktopAppArgs(['CueTori.exe', ...argv], true)
+  assert.deepEqual(packaged(), [])
+  assert.deepEqual(packaged(...args), args)
+  assert.deepEqual(packaged('--disable-gpu', '--enable-logging=stderr', ...args), args)
+  assert.deepEqual(packaged('--no-kernel'), ['--no-kernel'])
+  assert.throws(() => parseDesktopArgs(packaged('--prot', '19119')), /Unknown option/)
+  const cli = parseDesktopArgs(packaged(...args))
+  const kernel = parseLaunchArgs(buildManagedKernelArgs(cli, Number(cli.explicitPort)).slice(3))
+  assert.equal(kernel.explicitPort, 19119)
+  assert.equal(kernel.options.get('--config'), 'config dir/test.json')
+  assert.equal(kernel.options.get('--runtime-dir'), 'state dir')
+})
+
 test('CLI accepts known Electron switches only before the app entry', () => {
   const entry = 'desktop/main.mjs'
   const switches = ['--enable-logging', '--enable-logging=stderr', '--disable-logging',

@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { emotionTags, initial, llmUrl as defaultLlmUrl, modelId as defaultModelId } from '../contracts/index'
 import type { EmotionTag, LiveDanmakuSource, Settings, KernelTuning, StageSync } from '../contracts/index'
-import { parsePort, readConfigSource, resolveBlivechatPort } from './config-source.mjs'
+import { parsePort, portableDataDir, readConfigSource, resolveBlivechatPort } from './config-source.mjs'
 import { DEFAULT_EMOTION_GAIN_DB, DEFAULT_TARGET_RMS_DBFS } from './LoudnessNormalizer'
 import { llmKeyEnv, type ChatProfile } from './LlmEndpoint'
 
@@ -105,9 +105,10 @@ export function upgradeLegacyPersona(persona: string): string {
   return chars.slice(0, 3000).join('')
 }
 
+const voiceDir = portableDataDir ? '../../data/assets/tts/cosy/' : 'assets/tts/cosy/'
 const configDefaults: Omit<Config, 'port' | 'blivechatPort'> = {
   ttsEngine: 'cosy',
-  cosyPrompt: 'assets/tts/cosy/reference.gguf',
+  cosyPrompt: voiceDir + 'reference.gguf',
   cosyBufferSeconds: 3,
   cosyFirstBufferSeconds: 0.5,
   cosyBackend: 'CUDA0',
@@ -122,7 +123,7 @@ const configDefaults: Omit<Config, 'port' | 'blivechatPort'> = {
   llmModel: defaultModelId,
   llmDialect: 'deepseek',
   ttsExecutable: 'build/cosy-native/bin/cosy-worker.exe',
-  ttsModel: 'assets/tts/cosy/CosyVoice3-2512_F16.gguf',
+  ttsModel: voiceDir + 'CosyVoice3-2512_F16.gguf',
   ttsSha256: '66f77746c066c6144ad48deae30c06b38a98bec2835aeb5bfe827b70c9254c24',
   voiceId: 'bench',
   viewerProfilesEnabled: false,
@@ -147,7 +148,7 @@ const configDefaults: Omit<Config, 'port' | 'blivechatPort'> = {
   persona: DEFAULT_PERSONA,
 }
 
-export async function loadDotEnv(filePath = '.env'): Promise<void> {
+export async function loadDotEnv(filePath = portableDataDir ? resolve(portableDataDir, '.env') : '.env'): Promise<void> {
   let content: string
   try {
     content = await readFile(filePath, 'utf8')

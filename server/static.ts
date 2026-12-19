@@ -3,7 +3,8 @@ import { constants } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { resolve, extname, posix, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { modelAssetRoots, resolveModelFile } from './modelAssets'
+import { modelAssetRoots, portableWeb, resolveModelFile } from './modelAssets'
+import { portableDataDir } from './config-source.mjs'
 
 export async function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string, dev = false): Promise<void> {
   return serveStaticWithCanonicalPath(req, res, pathname, realpath, dev)
@@ -25,7 +26,7 @@ export async function serveStaticWithCanonicalPath(
     return
   }
   try {
-    const normalized = dev && posix.normalize(pathname)
+    const normalized = (dev || portableWeb) && posix.normalize(pathname)
     let root, actual
     if (normalized && normalized.startsWith('/models/')) {
       const file = await resolveModelFile(normalized, modelAssetRoots(dev), canonicalPath)
@@ -35,6 +36,15 @@ export async function serveStaticWithCanonicalPath(
       }
       root = file.root
       actual = file.actual
+    } else if (portableWeb && portableDataDir && pathname === '/live2dcubismcore.min.js') {
+      // The user supplies Core separately. Never expose the rest of the writable data directory.
+      root = resolve(await canonicalPath(portableDataDir), 'web/public')
+      const core = resolve(portableWeb, 'live2dcubismcore.min.js')
+      actual = await canonicalPath(core)
+      if (actual !== resolve(root, 'live2dcubismcore.min.js')) {
+        res.writeHead(404).end()
+        return
+      }
     } else {
       [root, actual] = await Promise.all([canonicalPath(distDir), canonicalPath(path)])
     }

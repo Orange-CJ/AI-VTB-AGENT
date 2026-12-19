@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
@@ -16,7 +17,7 @@ import {
   loadMemory,
   writeStageReady,
 } from './config'
-import { parseLaunchArgs } from './config-source.mjs'
+import { parseLaunchArgs, portableDataDir } from './config-source.mjs'
 import { modelAssetRoots, validateModelAssets } from './modelAssets'
 import { decodeControl, decodeStageState, StandaloneWSServer } from './StandaloneWSServer'
 import { Metrics } from './Metrics'
@@ -423,7 +424,11 @@ try {
   void blivechatHost.refreshProbe()
   context.resumePendingSummary()
   hub.setTokensReady(true)
-  device.start()
+  // The optional audio package may be absent. Don't restart a missing interpreter forever.
+  if (portableDataDir && config.python === '.venv/Scripts/python.exe' && !existsSync(config.python)) {
+    metrics.faults.add('device_down')
+    console.error('device.disabled', '未安装便携版 Python 音频包，安装后重启 CueTori。')
+  } else device.start()
   void astra?.warm(coordinator.currentSettings.persona)
   void tts.start().catch(error => {
     metrics.setFaultSource('config_io', 'tts_start')

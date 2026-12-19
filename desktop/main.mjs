@@ -11,7 +11,7 @@ import { buildManagedKernelArgs, desktopAppArgs, parseDesktopArgs } from './cli.
 import { desktopExitCode, stopManagedKernel } from './shutdown.mjs'
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
-const cli = parseDesktopArgs(desktopAppArgs(process.argv))
+const cli = parseDesktopArgs(desktopAppArgs(process.argv, app.isPackaged))
 app.setName('CueTori')
 app.setPath('userData', cli.userDataDir)
 
@@ -104,7 +104,12 @@ async function startManagedKernel() {
   writeLog(`\n--- desktop launch ${new Date().toISOString()} ---\n`)
 
   const env = { ...process.env }
-  const nodeBin = (process.env.NODE_EXE || process.env.npm_node_execpath || 'node').replace(/^"|"$/g, '')
+  const nodeBin = app.isPackaged ? process.execPath :
+    (process.env.NODE_EXE || process.env.npm_node_execpath || 'node').replace(/^"|"$/g, '')
+  if (app.isPackaged) {
+    env.ELECTRON_RUN_AS_NODE = '1'
+    env.PYTHONDONTWRITEBYTECODE = '1'
+  }
 
   const kernelArgs = buildManagedKernelArgs(cli, port)
 

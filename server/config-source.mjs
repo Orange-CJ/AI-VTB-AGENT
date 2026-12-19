@@ -1,6 +1,14 @@
 import { readFile } from 'node:fs/promises'
+import { dirname, join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-export const defaultConfigPath = 'config.local.json'
+// Both the packaged desktop and its Node-mode child run from resources/app.
+// Resolve from the executable, independently of the shortcut's working directory.
+const bin = dirname(process.execPath)
+export const portableDataDir = process.versions.electron &&
+  relative(join(bin, 'resources', 'app'), fileURLToPath(new URL('..', import.meta.url))) === ''
+  ? join(bin, 'data') : undefined
+export const defaultConfigPath = join(portableDataDir ?? '', 'config.local.json')
 const defaultPort = 8787
 export const defaultBlivechatPort = 12450
 

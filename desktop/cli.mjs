@@ -1,5 +1,5 @@
 import { join, resolve } from 'node:path'
-import { parseLaunchArgs } from '../server/config-source.mjs'
+import { parseLaunchArgs, portableDataDir } from '../server/config-source.mjs'
 
 /** @param {string} arg */
 function isElectronSwitch(arg) {
@@ -9,8 +9,16 @@ function isElectronSwitch(arg) {
     /^--remote-debugging-port=\d+$/u.test(arg)
 }
 
-/** Electron can receive Chromium switches before the app script. @param {readonly string[]} argv */
-export function desktopAppArgs(argv) {
+/**
+ * @param {readonly string[]} argv
+ * @param {boolean} [packaged] A packaged executable has no app script argument.
+ */
+export function desktopAppArgs(argv, packaged = false) {
+  if (packaged) {
+    let start = 1
+    while (start < argv.length && isElectronSwitch(argv[start])) start++
+    return argv.slice(start)
+  }
   const prefix = []
   let entry = 1
   while (argv[entry]?.startsWith('-') && !argv[entry].startsWith('--app=')) {
@@ -30,7 +38,7 @@ export function parseDesktopArgs(args) {
     throw new Error('桌面端不直接录制或回放。请使用 node tools/accept.mjs record 或 replay 启动内核，再以 --no-kernel 连接。')
   }
   const { options, danmakuSource } = parseLaunchArgs(args, 'desktop')
-  const runtimeDir = options.get('--runtime-dir') ?? 'runtime'
+  const runtimeDir = options.get('--runtime-dir') ?? join(portableDataDir ?? '', 'runtime')
   const manifest = options.get('--manifest')
   const demoAudit = options.has('--demo-audit')
   const noKernel = options.has('--no-kernel')
