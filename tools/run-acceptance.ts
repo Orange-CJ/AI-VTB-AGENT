@@ -1,6 +1,6 @@
 import { runFaultsAcceptance, runInspectAcceptance, runLatencyAcceptance, runSoakAcceptance } from '../server/acceptance'
 import { parseArgs } from 'node:util'
-import { stat, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { resolveBlivechatPort } from '../server/config-source.mjs'
 
@@ -46,7 +46,6 @@ if (command === 'inspect' && args.includes('--extensions')) {
   if (!out || !values.config || !/^\d+$/.test(values.device ?? '') || !/^\d+$/.test(values.port ?? ''))
     throw new Error('prepare requires --config, --device, --port and --out')
   const { loadConfig } = await import('../server/config')
-  await stat(values.config)
   const source = await loadConfig(values.config)
   const device = Number(values.device)
   const port = Number(values.port)

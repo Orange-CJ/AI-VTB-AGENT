@@ -8,7 +8,36 @@ import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { buildManagedKernelArgs, desktopAppArgs, parseDesktopArgs } from '../desktop/cli.mjs'
 import { loadConfig } from '../server/config'
-import { parseLaunchArgs, parseSpeakArgs } from '../server/config-source.mjs'
+import { parseLaunchArgs, parseSpeakArgs, readConfigSource } from '../server/config-source.mjs'
+
+test('only an omitted --config tolerates a missing config.local.json in desktop and kernel', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'vtuber-cli-config-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const original = process.cwd()
+  try {
+    process.chdir(dir)
+    const implicit = parseDesktopArgs([])
+    assert.equal(implicit.configPath, undefined)
+    assert.equal(buildManagedKernelArgs(implicit, 8787).includes('--config'), false)
+    assert.equal((await readConfigSource(implicit.configPath)).port, 8787)
+    assert.equal((await loadConfig()).port, 8787)
+    for (const args of [['--config', 'config.local.json'], ['--config=./config.local.json']]) {
+      const desktop = parseDesktopArgs(args)
+      const managed = parseLaunchArgs(buildManagedKernelArgs(desktop, 8787).slice(3))
+      assert.equal(managed.options.get('--config'), parseLaunchArgs(args).options.get('--config'))
+      await assert.rejects(readConfigSource(desktop.configPath), { code: 'ENOENT' })
+      await assert.rejects(loadConfig(managed.options.get('--config')), { code: 'ENOENT' })
+    }
+    const path = join(dir, 'config.local.json')
+    await writeFile(path, '{"port":19080}')
+    assert.equal((await loadConfig()).port, 19080)
+    assert.equal((await loadConfig('config.local.json')).port, 19080)
+    await writeFile(path, '{')
+    await assert.rejects(loadConfig(), SyntaxError)
+  } finally {
+    process.chdir(original)
+  }
+})
 
 test('CLI preserves isolated desktop options and audit when starting a managed kernel', () => {
   const args = ['--config=isolated/a=b.json', '--runtime-dir=state dir', '--port=19888', '--manifest=files.json',

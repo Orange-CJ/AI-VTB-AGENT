@@ -1,5 +1,5 @@
 import { join, resolve } from 'node:path'
-import { defaultConfigPath, parseLaunchArgs } from '../server/config-source.mjs'
+import { parseLaunchArgs } from '../server/config-source.mjs'
 
 /** @param {string} arg */
 function isElectronSwitch(arg) {
@@ -30,7 +30,6 @@ export function parseDesktopArgs(args) {
     throw new Error('桌面端不直接录制或回放。请使用 node tools/accept.mjs record 或 replay 启动内核，再以 --no-kernel 连接。')
   }
   const { options, danmakuSource } = parseLaunchArgs(args, 'desktop')
-  const configPath = options.get('--config') ?? defaultConfigPath
   const runtimeDir = options.get('--runtime-dir') ?? 'runtime'
   const manifest = options.get('--manifest')
   const demoAudit = options.has('--demo-audit')
@@ -38,7 +37,7 @@ export function parseDesktopArgs(args) {
   if (manifest && noKernel) throw new Error('--manifest requires a managed kernel')
   if (demoAudit && noKernel) throw new Error('--demo-audit requires a managed kernel')
   return {
-    configPath,
+    configPath: options.get('--config'),
     manifest,
     runtimeDir,
     userDataDir: resolve(runtimeDir, 'desktop-profile'),
@@ -67,8 +66,7 @@ export function buildManagedKernelArgs(cli, port) {
     'tsx',
     'server/main.ts',
     '--managed',
-    '--config',
-    cli.configPath,
+    ...(cli.configPath === undefined ? [] : ['--config', cli.configPath]),
     '--runtime-dir',
     cli.runtimeDir,
   ]

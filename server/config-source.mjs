@@ -102,13 +102,16 @@ export function parseConfigJson(text) {
   return JSON.parse(text.replace(/^\uFEFF/u, ''))
 }
 
-/** @returns {Promise<Record<string, unknown> & { port: number }>} */
-export async function readConfigSource(path = defaultConfigPath) {
+/**
+ * @param {string} [path] Only an omitted path allows a missing default file.
+ * @returns {Promise<Record<string, unknown> & { port: number }>}
+ */
+export async function readConfigSource(path) {
   let text
   try {
-    text = await readFile(path, 'utf8')
+    text = await readFile(path ?? defaultConfigPath, 'utf8')
   } catch (error) {
-    if (error.code === 'ENOENT' && path === defaultConfigPath) return { port: defaultPort }
+    if (path === undefined && /** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') return { port: defaultPort }
     throw error
   }
   const data = parseConfigJson(text)

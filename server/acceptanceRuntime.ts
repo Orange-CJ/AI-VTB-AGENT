@@ -195,7 +195,6 @@ export async function runDoctor(options: { configPath: string; voice?: string; l
   const issues: string[] = []
   const observed: Record<string, unknown> = { node: process.version, issues, manifest: null }
   try {
-    await stat(options.configPath)
     const config = await loadConfig(options.configPath)
     const voice = options.voice ?? config.voiceId
     Object.assign(observed, { voice, backend: config.cosyBackend, python: config.python })
@@ -301,8 +300,6 @@ export async function withHardware(
   })
   try {
     if (!options.live && !options.configPath) return unavailable('离线硬件验收需通过 --config 选择声卡与本机模型')
-    // A missing, explicitly supplied config.local.json must not fall back to default audio hardware.
-    if (options.configPath != null) await stat(options.configPath)
     const config = await loadConfig(options.configPath ?? undefined)
     if (options.live && !llmApiKey(config)) return unavailable(`在线验收缺少 ${llmKeyEnv(config)}`)
     const manifest = options.manifest ? await verifyRuntime(options.manifest, config.ttsExecutable) : undefined

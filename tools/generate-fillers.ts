@@ -5,6 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig } from '../server/config'
+import { parseOptions } from '../server/config-source.mjs'
 import { Metrics } from '../server/Metrics'
 import { CosyEngine } from '../server/CosyEngine'
 import { normalizePcmSamples } from '../server/LoudnessNormalizer'
@@ -58,14 +59,9 @@ export function trimAndEncodeWav(samples: Float32Array, sampleRate = 48000, thre
 }
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2)
-  const option = (flag: string, fallback: string): string => {
-    const idx = args.indexOf(flag)
-    return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback
-  }
-  const configPath = option('--config', 'config.local.json')
-  const outDir = option('--out-dir', 'assets/tts/fillers')
-  const config = await loadConfig(configPath)
+  const options = parseOptions(process.argv.slice(2), ['--config', '--out-dir'])
+  const outDir = options.get('--out-dir') ?? 'assets/tts/fillers'
+  const config = await loadConfig(options.get('--config'))
   const metrics = new Metrics()
   const engine = new CosyEngine(config, metrics)
   const abort = new AbortController()

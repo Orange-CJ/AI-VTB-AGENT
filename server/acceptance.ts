@@ -188,7 +188,9 @@ export async function runLatencyAcceptance(options: LatencyAcceptanceOptions = {
     const { runLoopbackLatency } = await import('./acceptanceLoopback')
     return finishReport(await runLoopbackLatency(options))
   }
-  const liveCfg = options.live ? await loadConfig(options.configPath ?? undefined) : null
+  // Validate explicit paths even in replay. Only live requests use the configured provider.
+  const config = options.live || options.configPath != null ? await loadConfig(options.configPath ?? undefined) : null
+  const liveCfg = options.live ? config : null
   const key = liveCfg ? llmApiKey(liveCfg) : 'accept-replay-key'
   if (liveCfg && !key) {
     const env = llmKeyEnv(liveCfg)
