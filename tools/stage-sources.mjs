@@ -1,10 +1,10 @@
 // @ts-check
 import { constants, copyFile, mkdir, realpath } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { checkedFile, runtimeSources, sourceDirectories, supportFiles } from '../server/runtimeFiles.mjs'
 
-const root = fileURLToPath(new URL('..', import.meta.url))
+// Windows may retain an 8.3 name in the module URL even when the target uses the long path.
+const root = await realpath(new URL('..', import.meta.url))
 const target = await realpath(process.argv[2])
 // A destination beneath a source root would recursively copy itself.
 const parent = relative(root, target).split(sep, 1)[0]

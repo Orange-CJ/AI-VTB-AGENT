@@ -231,7 +231,8 @@ test('runtime manifest checks the executable directory, loopback, nested sources
 test('candidate staging preserves nested source paths and rejects directory links like the manifest', async t => {
   const root = await mkdtemp(join(tmpdir(), 'vtuber-stage-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  for (const dir of ['server/turn/stream', 'contracts/wire', 'desktop/shell', 'tools', 'out', 'bad'])
+  // Trip the first mkdir if the nested destination guard ever fails, before it can copy into itself.
+  for (const dir of ['server/turn/stream', 'server/turn/contracts', 'contracts/wire', 'desktop/shell', 'tools', 'out', 'bad'])
     await mkdir(join(root, dir), { recursive: true })
   for (const script of ['server/runtimeFiles.mjs', 'tools/stage-sources.mjs'])
     await copyFile(script, join(root, script))
@@ -241,8 +242,8 @@ test('candidate staging preserves nested source paths and rejects directory link
     await mkdir(dirname(join(root, file)), { recursive: true })
     await writeFile(join(root, file), file)
   }
-  const stage = (target: string) => execFileSync(process.execPath, ['tools/stage-sources.mjs', target],
-    { cwd: root, stdio: 'pipe', windowsHide: true })
+  const options = { cwd: root, stdio: 'pipe', windowsHide: true, timeout: 10_000 } as const
+  const stage = (target: string) => execFileSync(process.execPath, ['tools/stage-sources.mjs', target], options)
   assert.throws(() => stage('server/turn'), /候选目录/)
   stage('out')
   for (const file of files) assert.equal(await readFile(join(root, 'out', file), 'utf8'), file)
@@ -257,6 +258,12 @@ test('candidate staging preserves nested source paths and rejects directory link
     assert.throws(() => stage('bad'), /链接/)
     await assert.rejects(snapshotRuntime(join(root, 'bad.json'), root), /链接/)
     await rm(join(root, 'server/turn/linked'))
+    // Exercise different spellings of the source and target even without Windows 8.3 names.
+    await copyFile('tools/stage-sources.mjs', join(root, 'out/tools/stage-sources.mjs'))
+    await mkdir(join(root, 'out/server/turn/contracts'))
+    await symlink(join(root, 'out'), join(root, 'alias'), 'junction')
+    assert.throws(() => execFileSync(process.execPath,
+      ['--preserve-symlinks-main', 'alias/tools/stage-sources.mjs', 'out/server/turn'], options), /候选目录/)
     await rm(join(root, 'plugins/meme-wiki'), { recursive: true })
     await symlink(join(root, 'out/plugins/meme-wiki'), join(root, 'plugins/meme-wiki'), 'junction')
     await mkdir(join(root, 'linked-plugin'))
