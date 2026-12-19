@@ -411,9 +411,12 @@ export class TurnCoordinator {
     const intervalMs =
       this.deps.idleIntervalOverrideMs ??
       Math.max(30, Math.min(600, this.currentSettings.idleTalkIntervalSec ?? 75)) * 1000
-    const dueAt = Math.max(this.lastActivityAt + intervalMs, this.resumeAt)
+    this.armIdleTimer(this.lastActivityAt + intervalMs)
+  }
+
+  private armIdleTimer(dueAt: number): void {
     if (dueAt === Infinity) return
-    const delay = Math.max(50, dueAt - performance.now())
+    const delay = Math.min(2_147_483_647, Math.max(50, Math.ceil(dueAt - performance.now())))
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
       this.triggerIdleTurn()
@@ -439,6 +442,12 @@ export class TurnCoordinator {
     if (!this.deps.tts?.ready || !this.deps.device?.ready || !this.getLlmKey()) {
       this.lastActivityAt = performance.now()
       this.resetIdleTimer()
+      return
+    }
+    // Only recover when a turn is due. Warmup notifies us, but quota expiry can be silent.
+    if (performance.now() < this.resumeAt) {
+      const retryAt = this.deps.replyProvider?.recover(this.currentSettings.persona) ?? Infinity
+      this.armIdleTimer(Math.min(this.resumeAt, retryAt))
       return
     }
     const topics = this.deps.config.idleTopics?.length

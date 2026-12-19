@@ -6,6 +6,51 @@ import { makeEvent } from './fixtures'
 import { decodeControl } from '../server/StandaloneWSServer'
 import { writeDelta, finishStream } from './fixtures/sse'
 import { setupCoordinator } from './fixtures/coordinator'
+import { setupTurn } from './fixtures/turn'
+
+test('idle talk wakes at quota expiry without a viewer after fallback auth failure', async t => {
+  let now = 1000, readyAt = Infinity, recoveries = 0, requests = 0
+  const { coordinator, metrics, notices, start } = await setupTurn(t, (req, res) => {
+    requests++
+    req.resume()
+    res.writeHead(401).end()
+  }, { replyProvider: {
+    firstClauseChars: 7,
+    get ready() { return now >= readyAt },
+    recover() { recoveries++; return readyAt },
+    invalidate() {},
+    async *stream(prompt, _selected, _signal, _trace, fallback, tail) {
+      if (now < readyAt) return yield* fallback.stream(prompt, tail)
+      yield { type: 'text', delta: '聊聊今天吧。' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  } })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(performance, 'now', () => now)
+  const tick = (ms: number) => { now += ms; t.mock.timers.tick(ms) }
+  coordinator.currentSettings.idleTalkEnabled = true
+  coordinator.currentSettings.idleTalkIntervalSec = 30
+  assert.equal((await start()).ok, false)
+  await coordinator.waitForActiveTurn()
+  assert.equal(coordinator.operatorStatus.llm, 'auth_failed')
+  tick(29_999)
+  assert.equal(recoveries, 0)
+  tick(1)
+  tick(90_000)
+  assert.equal(recoveries, 1) // No polling while warming.
+  readyAt = now
+  coordinator.providerChanged()
+  readyAt = now + 60_000
+  coordinator.providerChanged()
+  tick(50)
+  tick(59_949)
+  assert.equal(metrics.counters.get('idle.triggered') ?? 0, 0)
+  const done = once(notices, 'speak_done', { signal: AbortSignal.timeout(2500) })
+  tick(1)
+  assert.equal((await done)[0].ok, true)
+  assert.equal(metrics.counters.get('idle.triggered'), 1)
+  assert.equal(requests, 1)
+})
 
 test('idle SSE request follows the spoken chat and unselected question once, then falls back', async t => {
   const prompts: Record<string, unknown>[] = []
