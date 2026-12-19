@@ -140,7 +140,7 @@ if (subtitleOnly) {
     if (obs && !desktop) void fetch('/stage-ready', { method: 'POST' }).catch(() => {})
   }
 
-  if (controlOnly) {
+  const startExpressionClock = () => {
     const tickExpression = (now: number) => {
       frames.advancePlayback(now)
       expressionFrame = requestAnimationFrame(tickExpression)
@@ -172,19 +172,37 @@ if (subtitleOnly) {
   })
 
   const boot = async () => {
-    if (!controlOnly) {
+    if (controlOnly) {
+      startExpressionClock()
+    } else {
       const { createLive2DStageHost } = await import('./stageEntry')
       if (disposed) return
-      host = createLive2DStageHost(
-        stage,
-        bus,
-        frames,
-        calibration,
-        demo,
-        desktop,
-        onStageRendered,
-        interactiveStage
-      )
+      try {
+        host = createLive2DStageHost(
+          stage,
+          bus,
+          frames,
+          calibration,
+          demo,
+          desktop,
+          onStageRendered,
+          interactiveStage
+        )
+      } catch (error) {
+        // Rendering is optional. Still reject model trials so a headless
+        // operator cannot commit a model that never rendered.
+        console.warn('Live2D renderer unavailable', error)
+        startExpressionClock()
+        host = {
+          currentModelUrl: '',
+          async load() {
+            bus.emit('resource_error', { code: 'model_load', message: '舞台初始化失败，请检查 WebGL 支持' })
+            return false
+          },
+          unload() {},
+          destroy() {},
+        }
+      }
     }
 
     const controller = createStageController({

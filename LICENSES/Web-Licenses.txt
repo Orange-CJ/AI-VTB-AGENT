@@ -14,7 +14,7 @@ https://github.com/pixijs/pixijs/blob/v7.4.3/LICENSE
 
 Live2D Cubism Web Framework
 
-pixi-live2d-display 0.5.0-beta 的 Cubism 4 构建含独立授权的 Framework 代码。
+以下 pixi-live2d-display 0.5.0-beta 和 Framework 声明仅适用于用户另行安装的可选组件。
 https://github.com/guansss/pixi-live2d-display/tree/v0.5.0-beta
 https://github.com/guansss/CubismWebFramework/blob/4bbfb54/src/live2dcubismframework.ts
 https://github.com/guansss/CubismWebFramework/blob/4bbfb54/LICENSE.md

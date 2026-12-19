@@ -1,5 +1,7 @@
-import { useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { FolderOpen, HeartHandshake, Save, Sparkles } from 'lucide-react'
+import { Live2DSetup } from './Live2DSetup'
+import type { PanelContext } from './shared'
 import type { ModelStore } from '../state/panelStores'
 import {
   AckBanner,
@@ -10,7 +12,8 @@ import {
   StudioTextarea,
 } from '../ui/primitives'
 
-export function ModelPanel({ store }: { store: ModelStore }) {
+export function ModelPanel({ store, client }: { store: ModelStore; client?: PanelContext['client'] }) {
+  const [ready, setReady] = useState(false)
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
 
   const charPct = Math.min(100, (state.personaChars / 3000) * 100)
@@ -19,7 +22,8 @@ export function ModelPanel({ store }: { store: ModelStore }) {
 
   return (
     <>
-      <StudioCard
+      {client && <Live2DSetup client={client} onReady={setReady} />}
+      {(!client || ready) && <StudioCard
         title="皮套模型"
         icon={<FolderOpen className="w-3.5 h-3.5" />}
         hint="输入 /models/ 下的 .model3.json 路径。这里显示本机舞台的加载结果，OBS 画面请在 OBS 中确认。"
@@ -48,7 +52,7 @@ export function ModelPanel({ store }: { store: ModelStore }) {
           </dl>
           {loadFailed && <AckBanner ack={{ tone: 'err', text: '本机舞台加载目标模型失败，请检查资源后重试。' }} />}
         </div>
-      </StudioCard>
+      </StudioCard>}
 
       <StudioCard
         title="人设与情绪基线"

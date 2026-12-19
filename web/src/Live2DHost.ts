@@ -1,11 +1,11 @@
 import * as PIXI from 'pixi.js'
-import type { Cubism4InternalModel } from 'pixi-live2d-display/cubism4'
 import { decodeModelPath, parseModelReferences } from '../../contracts/modelAssets.mjs'
 import { initial, parseEmotionConfig, timing, type EmotionTemplateMap } from '../../contracts/index'
 import type { Bus, LocalEvents } from './bus'
 import type { Calibration } from './calibration'
 import type { FrameState, FrameStore } from './FrameState'
 import { ParameterMixer, type CoreModel } from './ParameterMixer'
+import { Live2DNotInstalled, loadLive2DRuntime } from './live2dRuntime'
 import { Physiology } from './layers/Physiology'
 import { Emotion } from './layers/Emotion'
 import { GazeSpring } from './layers/GazeSpring'
@@ -14,9 +14,22 @@ import { Beat } from './layers/Beat'
 
 const STAGE_REF_HEIGHT = 1080
 
+interface PhysicsBinding { type: number; weight: number; reflect: boolean }
+interface PhysicsRig {
+  settings: {
+    inputCount: number
+    outputCount: number
+    baseInputIndex: number
+    baseOutputIndex: number
+    normalizationAngle: { defalut: number; minimum: number; maximum: number }
+  }[]
+  inputs: (PhysicsBinding & { source: { id: string } })[]
+  outputs: (PhysicsBinding & { destination: { id: string }; angleScale: number })[]
+}
+
 // Some rigs replace the standard head angles at 100% weight during physics.
 // Drive the matching angle input so the head and its secondary motion agree.
-function headAngleInputs(physics: Cubism4InternalModel['physics']): Map<string, string> {
+function headAngleInputs(physics?: { _physicsRig: PhysicsRig }): Map<string, string> {
   const rig = physics?._physicsRig
   const inputs = new Map<string, string>()
   if (!rig) return inputs
@@ -325,7 +338,6 @@ export class Live2DHost {
     private readonly onRendered = () => {},
     private readonly interactive = false
   ) {
-    Object.assign(window, { PIXI })
     this.app = new PIXI.Application({
       resizeTo: element,
       backgroundAlpha: 0,
@@ -361,6 +373,7 @@ export class Live2DHost {
     this.placeholder.anchor.set(0.5)
     this.app.stage.addChild(this.placeholder)
     this.app.ticker.add(() => {
+      if (this.model === null) this.frames.advancePlayback(performance.now())
       this.placeholder.position.set(this.app.screen.width / 2, this.app.screen.height / 2)
     })
     this.unbindModel = bus.on('load_model', e => {
@@ -547,9 +560,8 @@ export class Live2DHost {
       this.loadingAbort = null
     }
   }
-  private async getModelFactory(): Promise<Live2DModelFactory> {
-    const { Live2DModel } = await import('pixi-live2d-display/cubism4')
-    return Live2DModel
+  private getModelFactory(): Promise<Live2DModelFactory> {
+    return loadLive2DRuntime()
   }
   async load(path: string): Promise<boolean> {
     if (this.loadingUrl === path && this.loadingPromise) return this.loadingPromise
@@ -639,9 +651,10 @@ export class Live2DHost {
         releaseOrphanedTextures(textureUrls, this.model, getProtectedTextureUrls())
       }
       if (generation !== this.generation && timedOutGeneration !== this.generation) return false
-      console.error('model.load', path, error)
+      const missing = error instanceof Live2DNotInstalled
+      if (!missing) console.error('model.load', path, error)
       if (this.model === null) {
-        this.placeholder.text = 'Live2D 资源不可用'
+        this.placeholder.text = missing ? 'Live2D 组件未安装' : 'Live2D 资源不可用'
         this.placeholder.visible = true
       }
       this.bus.emit('resource_error', {

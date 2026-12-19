@@ -31,7 +31,7 @@ for (const base of [root, input]) {
 }
 await mkdir(app, { recursive: true })
 // runtimeFiles yields files only. Match private directory names at any depth.
-const denied = /(?:^|\/)(?:\.env[^/]*|config\.local\.json|runtime|recordings|desktop-profile|\.git|__pycache__|operator-token|desktop-token|live2dcubismcore\.min\.js|(?:cudart|cublas(?:Lt)?|nvcuda)[^/]*\.dll)(?:\/|$)|\.(?:gguf|onnx|moc3|model3\.json|wav|flac|mp[34]|pdb|pem|key|log|jsonl|pyc)$/iu
+const denied = /(?:^|\/)(?:\.env[^/]*|config\.local\.json|runtime|recordings|desktop-profile|\.git|__pycache__|operator-token|desktop-token|live2dcubismcore[^/]*\.js|cubism4(?:\.min)?\.js|(?:cudart|cublas(?:Lt)?|nvcuda)[^/]*\.dll)(?:\/|$)|\.(?:gguf|onnx|moc3|model3\.json|wav|flac|mp[34]|pdb|pem|key|log|jsonl|pyc)$/iu
 function checkPath(key) {
   if (denied.test(key)) throw Error('Refusing to package: ' + key)
 }
@@ -132,6 +132,9 @@ const lines = []
 for await (const { key, file } of runtimeFiles(top, 'CueTori')) {
   checkPath(key)
   const bytes = await readFile(file)
+  if (key.startsWith('CueTori/resources/app/web/dist/') && key.endsWith('.js') &&
+      ['CubismMotionQueueEntry', 'CubismFramework', 'csmGetVersion'].some(marker => bytes.includes(marker)))
+    throw Error('Unexpected bundled Cubism code: ' + key)
   if (personal.some(p => bytes.includes(p))) throw Error('Refusing to package: ' + key)
   lines.push(sha(bytes) + '  ' + key.slice('CueTori/'.length))
 }

@@ -71,8 +71,10 @@ export function ControlCenter({
   ]
 
   const [active, setActiveTab] = useState<TabId>('viewport')
+  const [modelVisited, setModelVisited] = useState(false)
   const [pluginsVisited, setPluginsVisited] = useState(false)
   const setActive = (id: TabId) => {
+    if (id === 'model') setModelVisited(true)
     if (id === 'plugins') setPluginsVisited(true)
     setActiveTab(id)
   }
@@ -165,7 +167,11 @@ export function ControlCenter({
       >
         {active === 'viewport' && <ViewportPanel store={stores.viewport} ctx={ctx} visible={!collapsed} />}
         {active === 'queue' && operatorTools && <QueuePanel store={stores.telemetry} />}
-        {active === 'model' && <ModelPanel store={stores.model} />}
+        {modelVisited && (
+          <div style={{ display: active === 'model' ? 'contents' : 'none' }}>
+            <ModelPanel store={stores.model} client={operatorTools ? ctx.client : undefined} />
+          </div>
+        )}
         {active === 'routing' && <RoutingPanel store={stores.routing}>
           {operatorTools && !collapsed && <LazyAstraVision ctx={ctx} />}
         </RoutingPanel>}

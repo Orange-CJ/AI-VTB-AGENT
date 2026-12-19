@@ -18,6 +18,7 @@ import { Metrics } from './Metrics'
 import { TurnCoordinator } from './TurnCoordinator'
 import { Window } from './Window'
 import { defaults, loadConfig, saveMemory, ttsWorkerPath, type Config } from './config'
+import { live2dStatus } from './live2dComponents'
 import { portableWeb, validateModelAssets } from './modelAssets'
 import { sanitizeChildEnv } from './types'
 import type { AcceptanceReport } from './acceptance'
@@ -182,8 +183,9 @@ async function checkAssets(config: Config, voice: string, loopback: boolean, doc
   }
   if (doctor?.stage) {
     await requireFile('web/dist/index.html', '运行 npm run build')
-    await requireFile(portableWeb ? join(portableWeb, 'live2dcubismcore.min.js') : 'web/dist/live2dcubismcore.min.js',
-      portableWeb ? '运行 Import-Model.cmd' : '运行 tools/prepare-assets.mjs 后重新构建')
+    const components = await live2dStatus()
+    if (!components.core) issues.push('请在控制台「皮套」导入 Cubism SDK for Web ZIP')
+    if (!components.adapter) issues.push('请在控制台「皮套」安装 Framework 和适配器')
     const result = await validateModelAssets(config.modelUrl)
     if (!result.ok) issues.push('modelUrl ' + result.reason + (portableWeb ? '，请重新导入模型' : '，请部署模型并重新构建'))
   }
