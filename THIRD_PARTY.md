@@ -16,7 +16,7 @@
 | 原生语音库 | [cosyvoice.cpp `81a6799`](https://github.com/Lourdle/cosyvoice.cpp/tree/81a67997e6234adde2c302e29954d0972a26f83a) 和 [GGML `417a024`](https://github.com/ggml-org/ggml/tree/417a024b4fb6bc3116d41af7c067166a039bdf12) | MIT |
 | 示例语音权重 | [Fun-CosyVoice3-0.5B-2512](https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512) 的 [Lourdle GGUF 转换版](https://huggingface.co/Lourdle/Fun-CosyVoice3-0.5B-2512-GGUF/tree/ab01740bbbfcc059fd748163787554f7c8977e64) | [Apache-2.0](LICENSES/Apache-2.0.txt) |
 | 官方 Python 实现及子模块 | [CosyVoice `074ca6d`](https://github.com/QwenAudio/CosyVoice/tree/074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc) 和 [Matcha-TTS `dd9105b`](https://github.com/shivammehta25/Matcha-TTS/tree/dd9105b34bf2be2230f4aa1e4769fb586a3c824e) | CosyVoice 为 Apache-2.0，Matcha-TTS 为 MIT |
-| 舞台渲染 | [npm 锁文件](package-lock.json)中的 Pixi 7.4.3 与 pixi-live2d-display 0.5.0-beta | MIT |
+| 舞台渲染 | [npm 锁文件](package-lock.json)中的 Pixi 7.4.3 与 pixi-live2d-display 0.5.0-beta | 两个项目自有代码为 MIT。内含的 [Cubism Web Framework](https://github.com/guansss/CubismWebFramework/blob/4bbfb54/LICENSE.md) 另有许可，见[前端第三方声明](LICENSES/Web-Licenses.txt) |
 
 使用原生语音程序时，只需按指南准备音频依赖、原生库和语音文件，无需安装完整的 CosyVoice Python 环境。具体步骤见[构建原生语音程序](docs/USAGE.zh-CN.md#构建原生语音程序)和[准备语音权重和参考音色](docs/USAGE.zh-CN.md#准备语音权重和参考音色)。
 
