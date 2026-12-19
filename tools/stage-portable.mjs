@@ -30,7 +30,14 @@ for (const base of [root, input]) {
   if (!isAbsolute(rel) && !rel.startsWith('..')) throw Error('Use an output directory outside the sources')
 }
 await mkdir(app, { recursive: true })
+// runtimeFiles yields files only. Match private directory names at any depth.
+const denied = /(?:^|\/)(?:\.env[^/]*|config\.local\.json|runtime|recordings|desktop-profile|\.git|__pycache__|operator-token|desktop-token|live2dcubismcore\.min\.js|(?:cudart|cublas(?:Lt)?|nvcuda)[^/]*\.dll)(?:\/|$)|\.(?:gguf|onnx|moc3|model3\.json|wav|flac|mp[34]|pdb|pem|key|log|jsonl|pyc)$/iu
+function checkPath(key) {
+  if (denied.test(key)) throw Error('Refusing to package: ' + key)
+}
+
 async function copy(base, key, dest) {
+  checkPath(key)
   const file = await checkedFile(base, key)
   await mkdir(dirname(dest), { recursive: true })
   await copyFile(file, dest, constants.COPYFILE_EXCL)
@@ -118,14 +125,14 @@ if (component === 'python') {
   }
 }
 
-const denied = /(?:^|\/)(?:\.env[^/]*|config\.local\.json|runtime|recordings|\.git|__pycache__|operator-token|desktop-token|live2dcubismcore\.min\.js|(?:cudart|cublas(?:Lt)?|nvcuda)[^/]*\.dll)$|\.(?:gguf|onnx|moc3|model3\.json|wav|flac|mp[34]|pdb|pem|key|log|jsonl|pyc)$/iu
 const personal = [process.env.USERPROFILE, root].filter(Boolean)
   .flatMap(p => [p, p.replaceAll('\\', '/'), p.replaceAll('\\', '\\\\')])
   .flatMap(p => ['utf8', 'utf16le'].map(enc => Buffer.from(p, enc)))
 const lines = []
 for await (const { key, file } of runtimeFiles(top, 'CueTori')) {
+  checkPath(key)
   const bytes = await readFile(file)
-  if (denied.test(key) || personal.some(p => bytes.includes(p))) throw Error('Refusing to package: ' + key)
+  if (personal.some(p => bytes.includes(p))) throw Error('Refusing to package: ' + key)
   lines.push(sha(bytes) + '  ' + key.slice('CueTori/'.length))
 }
 await writeFile(join(top, component + '.sha256'), lines.sort().join('\n') + '\n', { flag: 'wx' })
