@@ -73,7 +73,7 @@ async function desktop() {
   const sourceLinks = /\]\((workers\/patches\/|workers\/blivedm-compat\/[^)]+|docs\/[^)]+|package-lock\.json)\)/gu
   const portableText = text.replace(sourceLinks, (_, path) => {
     const kind = path.endsWith('/') ? 'tree' : 'blob'
-    return `](https://github.com/Orange-CJ/CueTori/${kind}/main/${path})`
+    return `](https://github.com/Orange-CJ/CueTori/${kind}/${revision}/${path})`
   })
   await writeFile(join(app, notice), portableText, { flag: 'wx' })
   await copy(root, 'docs/PORTABLE.zh-CN.md', join(top, 'README.zh-CN.md'))
