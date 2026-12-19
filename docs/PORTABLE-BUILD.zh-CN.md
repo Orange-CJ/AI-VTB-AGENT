@@ -14,4 +14,12 @@ node tools/stage-portable.mjs python D:/out/python D:/in/python D:/in/python-inv
 - Python 输入为从官方 Python 3.12 x64 嵌入包和[锁定的运行依赖](../workers/requirements.lock.txt)单独组装的 `.venv/`，不允许搬运开发环境。清单为独立审阅的 JSON 对象，键为 `.venv/` 开头、使用正斜线的相对文件名，值包含小写十六进制 `sha256`。必须包含解释器、标准库、PortAudio 和第三方许可，并测试插件监督、脚本同目录导入及 UTF-8 通信。
 - 每次只在对应输出目录内归档 `CueTori/`。解到全新目录，按组件根目录的 `*.sha256` 核对全部文件及额外项。检查绝对路径、凭据、模型、音频和用户数据，实测首启、显式配置、三窗、退出及选装组件。不要重新压缩曾经运行的目录。
 
+## 同步 FFmpeg 源码
+
+分发 Windows 主包时，将 `CueTori-ffmpeg-source-electron-44.9.1-2b68d2ba.zip` 作为独立附件与主包放在同一下载位置，纳入同一份 SHA-256 清单。升级 Electron 后重新核对以下内容并更新文件名。
+
+1. 从 [Electron v44.9.1 的 DEPS](https://github.com/electron/electron/blob/v44.9.1/DEPS) 取得 Chromium 版本，再从 [Chromium 152.0.7977.167 的 DEPS](https://chromium.googlesource.com/chromium/src/+/refs/tags/152.0.7977.167/DEPS) 取得 `ffmpeg_revision`。本版为 `2b68d2babae73714846961fb0ee47e3b3d2e39a9`。
+2. 取该提交的[完整源码](https://chromium.googlesource.com/chromium/third_party/ffmpeg/+/2b68d2babae73714846961fb0ee47e3b3d2e39a9)，核对 Git 树，按 [Electron 补丁清单](https://github.com/electron/electron/tree/v44.9.1/patches/ffmpeg) 应用补丁。保留源码许可、补丁、两份 DEPS、`build/args/release.gn` 和 `all.gn`。检查 Win x64 的 Chrome 编解码配置。
+3. 将桌面包 `ffmpeg.dll` 与已核验的 Electron 原始归档逐字节比对。记录 DLL 与对应源码版本的关系，在全新目录核对源码包能还原上述文件。桌面程序不从源码附件加载文件。
+
 [使用说明](PORTABLE.zh-CN.md) · [第三方来源](../THIRD_PARTY.md)

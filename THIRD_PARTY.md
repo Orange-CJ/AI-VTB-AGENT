@@ -11,6 +11,7 @@
 
 | 用途 | 版本与来源 | 许可 |
 | --- | --- | --- |
+| Windows 桌面媒体库 | [Electron 44.9.1](https://github.com/electron/electron/tree/v44.9.1) 附带的 `ffmpeg.dll`，对应 [Chromium FFmpeg 2b68d2ba](https://chromium.googlesource.com/chromium/third_party/ffmpeg/+/2b68d2babae73714846961fb0ee47e3b3d2e39a9) | FFmpeg 采用 LGPL 2.1 或更高版本，具体文件许可见源码包。对应源码和构建说明与桌面包在同一下载位置单独提供。 |
 | 可选本地语音识别 | [Vosk Python 0.3.45](https://pypi.org/project/vosk/0.3.45/)、[vosk-model-small-cn-0.22](https://alphacephei.com/vosk/models)、[sounddevice 0.5.6](https://python-sounddevice.readthedocs.io/) | Vosk 与中文模型为 [Apache-2.0](LICENSES/Apache-2.0.txt)，sounddevice 为 MIT |
 | 可选 SenseVoice 按键对话与仅监听 | [sherpa-onnx 2.0.4](https://pypi.org/project/sherpa-onnx/2.0.4/)、[SenseVoice Small INT8 转换包](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)、[Silero VAD](https://github.com/snakers4/silero-vad) | sherpa-onnx 为 [Apache-2.0](LICENSES/Apache-2.0.txt)，Silero VAD 为 MIT。模型单独下载，使用前请核对 [SenseVoice 权重许可](https://github.com/QwenAudio/SenseVoice#license)和转换包随附说明。 |
 | 原生语音库 | [cosyvoice.cpp `81a6799`](https://github.com/Lourdle/cosyvoice.cpp/tree/81a67997e6234adde2c302e29954d0972a26f83a) 和 [GGML `417a024`](https://github.com/ggml-org/ggml/tree/417a024b4fb6bc3116d41af7c067166a039bdf12) | MIT |

@@ -49,6 +49,10 @@
 
 导入工具会写入 `data/web/public` 并合并 `data/config.local.json` 的 `modelUrl`，无需重建前端。重新启动 CueTori，并刷新已打开的 OBS 浏览器源。普通模型导入不会运行 ZIP 中的脚本来检查参数。需要离线提取参数或按参数自动匹配扩展表情时，可在命令中追加 `--core` 并指定从官方 SDK 解出的可信脚本路径，这会在 Node 里执行该脚本并替换 Core。启动时可指定独立端口和状态目录，例如 `.\CueTori.exe --port 19888 --runtime-dir "D:\CueTori State"`。默认状态、桌面配置和内核日志在 `data/runtime`，其中 `desktop-kernel.log` 可用于排查缺少的组件。
 
+## FFmpeg 对应源码
+
+主包中的 `ffmpeg.dll` 来自 Electron 44.9.1。需要查阅或修改时，可在同一下载位置获取 `CueTori-ffmpeg-source-electron-44.9.1-2b68d2ba.zip`。它包含 FFmpeg 源码、许可、Electron 补丁和构建说明，运行 CueTori 无需下载或解压此包。
+
 ## 升级与隐私
 
 退出程序后把新版本解压到新的空目录，安装所需组件，再从旧版复制自己的 `data`。保留旧目录以便回退。不要同时运行使用同一个状态目录的实例。切勿转发使用过的整个目录，`data` 可能含密钥、登录信息、操作员令牌、记忆与个人资源。分享请用原始归档。
