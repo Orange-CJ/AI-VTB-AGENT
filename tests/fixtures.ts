@@ -64,7 +64,7 @@ export function makeDummyConfig(overrides: Partial<Config> = {}): Config {
     llmModel: 'test-model',
     ttsExecutable: process.execPath,
     ttsModel: '',
-    ttsSha256: '',
+    ttsSha256: '0'.repeat(64),
     voiceId: 'bench',
     viewerProfilesEnabled: false,
     viewerProfileTtlDays: 30,

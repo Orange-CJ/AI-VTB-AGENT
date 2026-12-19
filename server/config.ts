@@ -256,7 +256,7 @@ export async function loadConfig(localPath?: string, portOverride?: number): Pro
   ] as const)
     if (typeof c[key] !== 'string') throw new Error(`config.${key} must be string`)
   c.ttsSha256 = c.ttsSha256.trim().toLowerCase()
-  if (c.ttsSha256 && !/^[0-9a-f]{64}$/u.test(c.ttsSha256))
+  if (!/^[0-9a-f]{64}$/u.test(c.ttsSha256))
     throw new Error('config.ttsSha256 must be a 64-digit SHA-256 hex digest')
   if (c.modelUrl && decodeModelPath(c.modelUrl) === null) throw new Error('config.modelUrl invalid')
   c.persona = upgradeLegacyPersona(c.persona)

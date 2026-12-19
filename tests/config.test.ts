@@ -167,7 +167,7 @@ test('loadConfig reads a UTF-8 BOM and normalizes PowerShell SHA-256 without cha
   assert.equal(config.ttsModel, input.ttsModel)
   assert.equal(config.python, input.python)
   assert.equal(config.port, input.port)
-  for (const ttsSha256 of [null, 42, 'g'.repeat(64), digest.slice(1), digest + '0']) {
+  for (const ttsSha256 of [null, 42, '', ' \t\r\n', 'g'.repeat(64), digest.slice(1), digest + '0']) {
     await writeFile(path, JSON.stringify({ ttsSha256 }))
     await assert.rejects(loadConfig(path), /config\.ttsSha256/u)
   }
