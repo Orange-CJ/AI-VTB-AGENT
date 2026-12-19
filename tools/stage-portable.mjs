@@ -53,12 +53,22 @@ async function desktop() {
   for await (const { key } of runtimeFiles(join(root, 'web/src'), 'web/src')) check(key)
   for (const key of supportFiles) check(key)
   execFileSync(process.execPath, [join(root, 'tools/stage-sources.mjs'), app], { windowsHide: true })
-  const extra = ['tools/prepare-assets.mjs', 'configs/emotions.extended.example.json', 'LICENSE', 'NOTICE', 'THIRD_PARTY.md',
+  const extra = ['tools/prepare-assets.mjs', 'configs/emotions.extended.example.json', 'LICENSE', 'NOTICE',
     'LICENSES/Apache-2.0.txt', 'LICENSES/blivedm-MIT.txt', 'LICENSES/cosyvoice.cpp-MIT.txt', 'LICENSES/Web-Licenses.txt']
   for (const key of extra) {
     check(key)
     await copy(root, key, join(app, key))
   }
+  // Keep bundled licenses local. Build inputs and source guides live in the public repository.
+  const notice = 'THIRD_PARTY.md'
+  check(notice)
+  const text = await readFile(await checkedFile(root, notice), 'utf8')
+  const sourceLinks = /\]\((workers\/patches\/|workers\/blivedm-compat\/[^)]+|docs\/[^)]+|package-lock\.json)\)/gu
+  const portableText = text.replace(sourceLinks, (_, path) => {
+    const kind = path.endsWith('/') ? 'tree' : 'blob'
+    return `](https://github.com/Orange-CJ/CueTori/${kind}/main/${path})`
+  })
+  await writeFile(join(app, notice), portableText, { flag: 'wx' })
   await copy(root, 'docs/PORTABLE.zh-CN.md', join(top, 'README.zh-CN.md'))
   await copy(root, 'tools/Import-Model.cmd', join(top, 'Import-Model.cmd'))
   await mkdir(join(top, 'data'))
