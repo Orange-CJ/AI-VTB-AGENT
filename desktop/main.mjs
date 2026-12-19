@@ -374,9 +374,8 @@ app.whenReady().then(async () => {
     event.preventDefault()
     subtitle.hide()
   })
-  stage.on('closed', () => {
-    void exitApp(0)
-  })
+  const onStageClose = () => { void exitApp(0) }
+  stage.once('closed', onStageClose)
   const appMenu = Menu.buildFromTemplate([
     {
       label: '窗口',
@@ -450,11 +449,15 @@ app.whenReady().then(async () => {
     if (item) item.checked = false
   })
   const demoQuery = demo ? '&demo=1' : ''
+  // Closing the stage can reject loadURL before Electron emits 'closed'.
+  stage.once('close', onStageClose)
   await Promise.all([
     stage.loadURL(`${origin}/?mode=obs&desktop=1${demoQuery}`),
     control.loadURL(`${origin}/operator?mode=operator&desktop=1${demoQuery}`),
     subtitle.loadURL(`${origin}/subtitle?mode=subtitle&desktop=1`),
   ])
+  if (shuttingDown) return
+  stage.off('close', onStageClose)
   if (!control.isDestroyed() && !control.isVisible()) control.show()
 }).catch(async error => {
   await exitApp(1, { title: 'CueTori 桌面启动失败', message: String(error) })
