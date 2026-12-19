@@ -329,6 +329,19 @@ export class Astra {
 
   invalidate() { this.revision++ }
 
+  get ready(): boolean { return this.state === 'ready' }
+
+  // Called only with work waiting and no usable HTTP fallback. A warmup notifies
+  // the scheduler on completion. While rate-limited, wake at the next retry instead.
+  recover(persona: string): number {
+    if (this.closed || this.warming || this.ready) return Infinity
+    const wait = Math.max(this.blockedUntil, this.connection?.exhaustedUntil ?? 0) - Date.now()
+    if (wait > 0) return performance.now() + wait
+    this.retire()
+    void this.warm(persona)
+    return Infinity
+  }
+
   get state(): AstraStatus['state'] {
     if (this.closed) return 'off'
     if (Math.max(this.quotaUntil, this.connection?.exhaustedUntil ?? 0) > Date.now()) return 'quota'

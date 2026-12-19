@@ -31,6 +31,7 @@ export async function setupTurn(
     cutoffAcknowledged?: Promise<void>
     submitAcknowledged?: Promise<void>
     plugins?: CoordinatorDeps['plugins']
+    replyProvider?: CoordinatorDeps['replyProvider']
     observe?: CoordinatorDeps['observe']
     thinking?: 'disabled' | 'low'
     blockedWords?: string[]
@@ -87,6 +88,7 @@ export async function setupTurn(
     device,
     voices: ['bench'],
     plugins: options.plugins,
+    replyProvider: options.replyProvider,
     initialSettings: { ...baseSettings, thinking: options.thinking ?? baseSettings.thinking },
     initialStageState: {},
     shutdownSignal: options.shutdownSignal ?? new AbortController().signal,

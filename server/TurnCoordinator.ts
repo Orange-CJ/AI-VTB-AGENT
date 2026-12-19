@@ -69,6 +69,8 @@ interface LocalPlayback {
 // External reply providers get text-only fallback, without model tool grants.
 interface ReplyProvider {
   readonly firstClauseChars: number
+  readonly ready: boolean
+  recover(persona: string): number
   invalidate(): void
   stream(prompt: Prompt, selectedText: string | undefined, signal: AbortSignal,
     trace: (event: RequestTrace) => void, fallback: StreamEngine, tail: (reason: string) => void): AsyncIterable<StreamEvent>
@@ -106,7 +108,7 @@ export class TurnCoordinator {
   private preview = false
   private localPlayback: LocalPlayback | null = null
   private mutedUntil = 0
-  private llmAuthBlocked = false
+  private httpAuthBlocked = false
   private llmFailure: 'timeout' | 'error' | null = null
   private lastReplyAt: number | null = null
   private replyFailures = 0
@@ -182,12 +184,12 @@ export class TurnCoordinator {
   noteViewerActivity = (): boolean => {
     this.lastActivityAt = performance.now()
     this.clearIdleTimer()
-    if (!this.queue.paused && this.lastActivityAt >= this.mutedUntil && this.preemptibleTurn?.decision.proactive) {
+    if (!this.queue.paused && this.lastActivityAt >= this.resumeAt && this.preemptibleTurn?.decision.proactive) {
       this.deps.metrics.count('idle.preempted')
       this.interrupt('priority')
     }
     return !this.active && !this.preview && !this.pending && !this.pendingCutoff &&
-      !this.queue.paused && !this.llmAuthBlocked && this.lastActivityAt >= this.mutedUntil
+      !this.queue.paused && !this.llmAuthBlocked && this.lastActivityAt >= this.resumeAt
   }
 
   get currentSettings(): Settings {
@@ -202,10 +204,25 @@ export class TurnCoordinator {
     return this.queue.count
   }
 
+  // Only a single-provider setup can permanently reject every queued decision.
+  private get llmAuthBlocked(): boolean {
+    return this.httpAuthBlocked && !this.deps.replyProvider
+  }
+
+  private get resumeAt(): number {
+    if (this.deps.replyProvider?.ready) return 0
+    return this.httpAuthBlocked ? Infinity : this.mutedUntil
+  }
+
+  providerChanged(): void {
+    if (this.httpAuthBlocked || this.mutedUntil > performance.now()) this.scheduleNextPending()
+    else this.publishOperatorStatus()
+  }
+
   get llmState(): OperatorDiagnostics['llm'] {
     if (!this.getLlmKey()) return 'no_key'
-    if (this.llmAuthBlocked) return 'auth_failed'
-    if (performance.now() < this.mutedUntil) return 'cooldown'
+    if (this.resumeAt === Infinity) return 'auth_failed'
+    if (performance.now() < this.resumeAt) return 'cooldown'
     return this.requestPhase === 'idle' ? this.llmFailure ?? 'idle' : this.requestPhase
   }
 
@@ -215,7 +232,7 @@ export class TurnCoordinator {
     return {
       llm: this.llmState,
       ...(this.deps.getAstraStatus && { astra: this.deps.getAstraStatus() }),
-      cooldownMs: Math.max(0, Math.ceil(this.mutedUntil - performance.now())),
+      cooldownMs: this.httpAuthBlocked ? 0 : Math.max(0, Math.ceil(this.resumeAt - performance.now())),
       lastReplyAt: this.lastReplyAt,
       failures: this.replyFailures,
       ...this.queue.snapshot(current, !!this.active || this.preview),
@@ -272,7 +289,7 @@ export class TurnCoordinator {
       this.pendingCutoff === null &&
       (this.active === null || this.active.decision.id === id) &&
       this.pending === null &&
-      performance.now() >= this.mutedUntil &&
+      performance.now() >= this.resumeAt &&
       this.deps.device.filler(id)
     if (triggered) this.lastFillerId = id
     return triggered
@@ -355,7 +372,7 @@ export class TurnCoordinator {
     if (!item) return '该条已处理或已过期'
     if (action.op === 'reply') {
       if (this.active || this.preview) return '请等当前播报结束'
-      if (this.llmAuthBlocked || !this.getLlmKey() || performance.now() < this.mutedUntil)
+      if (this.llmAuthBlocked || !this.getLlmKey() || performance.now() < this.resumeAt)
         return '模型暂不可用'
       this.queue.take(item)
       this.startRun(item)
@@ -394,7 +411,8 @@ export class TurnCoordinator {
     const intervalMs =
       this.deps.idleIntervalOverrideMs ??
       Math.max(30, Math.min(600, this.currentSettings.idleTalkIntervalSec ?? 75)) * 1000
-    const dueAt = Math.max(this.lastActivityAt + intervalMs, this.mutedUntil)
+    const dueAt = Math.max(this.lastActivityAt + intervalMs, this.resumeAt)
+    if (dueAt === Infinity) return
     const delay = Math.max(50, dueAt - performance.now())
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
@@ -500,14 +518,14 @@ export class TurnCoordinator {
     }
     const now = performance.now()
     this.queue.expire(now)
-    if (this.active !== null || this.preview || this.queue.paused || now < this.mutedUntil || this.pending !== null) {
+    if (this.active !== null || this.preview || this.queue.paused || now < this.resumeAt || this.pending !== null) {
       // The device and stage reject stopped playback IDs. Keep the original event for revocation.
       if (this.stopFiller(decision.id, 'priority')) decision = { ...decision, id: randomUUID() }
       const admitted = this.queue.enqueue(decision)
       enqueuePaidOthers()
       const head = this.pending
       const turn = this.preemptibleTurn
-      if (!this.queue.paused && admitted && head !== null && now >= this.mutedUntil && turn !== null) {
+      if (!this.queue.paused && admitted && head !== null && now >= this.resumeAt && turn !== null) {
         if (turn.decision.proactive && head.priority >= 0) {
           this.deps.metrics.count('idle.preempted')
           this.interrupt('priority')
@@ -596,8 +614,10 @@ export class TurnCoordinator {
     if (this.llmAuthBlocked) this.queue.clear('llm_auth')
     while (this.pending !== null) {
       const blocked = this.active !== null || this.preview || this.queue.paused
-      if (blocked || this.mutedUntil > now) {
-        this.armPendingTimer(Math.min(blocked ? Infinity : this.mutedUntil, this.queue.nextExpiry))
+      const resumeAt = this.resumeAt
+      if (blocked || resumeAt > now) {
+        const retryAt = blocked ? Infinity : this.deps.replyProvider?.recover(this.currentSettings.persona) ?? Infinity
+        this.armPendingTimer(Math.min(blocked ? Infinity : resumeAt, retryAt, this.queue.nextExpiry))
         break
       }
       const next = this.pending
@@ -804,6 +824,7 @@ export class TurnCoordinator {
     let paidOutcome: PaidOutcome = 'failed'
     const retryPaid = () => turn.retryUnplayedPaid && !this.shuttingDown && !this.llmAuthBlocked &&
       !turn.revoked && !text.blocked && decision.priority >= 3 && playback.firstAccepted === null
+    let usedFallback = false
     let usage: TurnMetrics['usage'] = null
     let audioError: unknown = null
 
@@ -854,16 +875,14 @@ export class TurnCoordinator {
     }
 
     try {
-      if (this.llmAuthBlocked || performance.now() < this.mutedUntil) return
-      const key = this.getLlmKey()
-      if (!key) {
-        this.deps.metrics.faults.add('llm_http')
-        return
-      }
+      const { replyProvider } = this.deps
+      const httpBlocked = this.httpAuthBlocked || performance.now() < this.mutedUntil
+      const key = httpBlocked ? undefined : this.getLlmKey()
+      if (!key && !httpBlocked) this.deps.metrics.faults.add('llm_http')
+      if (!key && !replyProvider) return
       const plugins = decision.proactive ? null : this.deps.plugins
       const references = plugins ? await plugins.references(decision.selected, modelAbort.signal) : undefined
       if (modelAbort.signal.aborted) return
-      const { replyProvider } = this.deps
       const tools = !replyProvider && plugins && llmToolsEnabled(this.llmEndpoint, snapshot.thinking) ? plugins.modelTools() : []
       const prompt = this.deps.context.assemble(
         decision.selected,
@@ -892,7 +911,7 @@ export class TurnCoordinator {
         }
         this.deps.observe('llm', { ...event, id: decision.id, elapsedMs: Math.round(now - turn.started) })
       }
-      const worker = new LLMStreamWorker(key, snapshot, modelAbort.signal, this.llmEndpoint, trace, tools)
+      const worker = key ? new LLMStreamWorker(key, snapshot, modelAbort.signal, this.llmEndpoint, trace, tools) : null
       this.requestPhase = 'requesting'
       // Drain audio while the provider sends usage or an error. Only the terminal
       // stream result can commit history, award reply credit or publish speak_done.
@@ -904,8 +923,13 @@ export class TurnCoordinator {
       }
       const selectedText = replyProvider && !decision.proactive && ['chat', 'sc'].includes(viewerKind(decision.selected))
         ? decision.selected.text : undefined
-      const stream = replyProvider ? replyProvider.stream(prompt, selectedText, modelAbort.signal, trace, worker, tail)
-        : worker.stream(prompt, tail)
+      const stream = replyProvider ? replyProvider.stream(prompt, selectedText, modelAbort.signal, trace, {
+        async *stream(messages, onTail) {
+          usedFallback = true
+          if (worker) yield* worker.stream(messages, onTail)
+          else if (!turn.abort.signal.aborted) turn.retryUnplayedPaid = true
+        },
+      }, tail) : worker!.stream(prompt, tail)
       for await (const event of stream) {
         if (modelAbort.signal.aborted) break
         if (event.type === 'text' || event.type === 'reasoning') {
@@ -940,18 +964,25 @@ export class TurnCoordinator {
           this.deps.metrics.count(`llm.error.${event.code}`)
           this.llmFailure = event.status === 408 || event.status === 504 ? 'timeout' : 'error'
           this.deps.metrics.faults.add(event.code === 'llm_cut' ? 'llm_cut' : 'llm_http')
-          if (event.status === 401 || event.status === 403) {
-            this.llmAuthBlocked = true
-            this.queue.clear('llm_auth')
-            if (this.pendingTimer !== null) {
-              clearTimeout(this.pendingTimer)
-              this.pendingTimer = null
+          const auth = event.status === 401 || event.status === 403
+          const limited = event.status === 429 || (event.retriable && event.retryAfterMs !== undefined)
+          // Retry only before delivery. A zero-delay response must not spin the same paid item.
+          if (usedFallback && (auth || (limited && event.retryAfterMs !== 0)) && !turn.abort.signal.aborted && !text.caption)
+            turn.retryUnplayedPaid = true
+          if ((!replyProvider || usedFallback) && auth) {
+            this.httpAuthBlocked = true
+            if (this.llmAuthBlocked) {
+              this.queue.clear('llm_auth')
+              if (this.pendingTimer !== null) {
+                clearTimeout(this.pendingTimer)
+                this.pendingTimer = null
+              }
             }
             if (this.lastFillerId === decision.id) {
               this.lastFillerId = null
               await turn.playback.cutoff()
             }
-          } else if (event.status === 429 || (event.retriable && event.retryAfterMs !== undefined)) {
+          } else if ((!replyProvider || usedFallback) && limited) {
             this.mutedUntil = performance.now() + (event.retryAfterMs ?? timing.llmRateLimitBackoffMs)
           }
           console.error(JSON.stringify({ type: 'llm.error', id: decision.id, code: event.code, status: event.status }))
@@ -973,7 +1004,9 @@ export class TurnCoordinator {
         }
         const completed = ending === 'done' || text.clamped
         const ok = completed && !playback.stopped && !text.midTurnBlocked && audioError === null && deviceEndedOk
-        if (!ok || text.blocked || turn.revoked || text.clamped) this.deps.replyProvider?.invalidate()
+        // A backup failure has no Astra conversation to discard. Invalidating it
+        // would also retire an unrelated warmup before it can take the queue.
+        if (!usedFallback && (!ok || text.blocked || turn.revoked || text.clamped)) this.deps.replyProvider?.invalidate()
         if (!ok && ending === 'done') ending = 'truncated'
         const requeuePaid = retryPaid()
         const said = playback.confirmedText(pipeline)

@@ -244,10 +244,14 @@ async function setupAstra(t: TestContext, rotationMs = 0) {
     await finish()
   })
   const changes: string[] = []
+  const ready = { notify: () => {} }
   const astra = new Astra({ home, model: 'fixture-vision', keywords: [] }, async () => {
     const captured = now - 350
     return { scene: state.scene, images: ['jpeg'], valid: () => now - captured < 750 }
-  }, key => metrics.push(key), next => changes.push(next))
+  }, key => metrics.push(key), next => {
+    changes.push(next)
+    if (next === 'ready') ready.notify()
+  })
   t.after(() => astra.close())
   await astra.warm('host')
   const turn = async (persona = 'host', expected = state.fail ? 'backup' : 'ok') => {
@@ -263,8 +267,74 @@ async function setupAstra(t: TestContext, rotationMs = 0) {
     }
     assert.equal(text, expected)
   }
-  return { astra, state, turn, start, close, calls, metrics, changes, home, get resumeUnsubscribe() { return resumeUnsubscribe } }
+  return { astra, state, turn, start, close, calls, metrics, changes, home, ready,
+    resumeWarmup: async () => {
+      state.warmup = 'normal'
+      const resume = resumeWarmup!
+      resumeWarmup = undefined
+      await resume()
+    },
+    get resumeUnsubscribe() { return resumeUnsubscribe } }
 }
+
+for (const status of [401, 403, 429]) test('Astra resumes paid replies after fallback HTTP ' + status, async t => {
+  const fixture = await setupAstra(t)
+  fixture.state.warmup = 'interleave'
+  assert.equal(fixture.astra.reload('host'), true)
+  let requests = 0
+  const { coordinator, start, window, context, notices } = await setupTurn(t, (req, res) => {
+    requests++
+    req.resume()
+    res.writeHead(status, { 'Retry-After': '60' })
+    res.end('{}')
+  }, { replyProvider: fixture.astra })
+  fixture.ready.notify = () => coordinator.providerChanged()
+  const paid = (id: string) => makeEvent({ id, uid: id, tags: ['sc'], text: '留言' + id })
+  assert.equal((await start(paid('101'))).ok, false)
+  assert.equal(fixture.astra.state, 'warming')
+  window.accept(paid('102'))
+  window.flush()
+  assert.equal(coordinator.pendingCount, 2)
+  assert.equal(coordinator.operatorStatus.recentPaid.length, 0)
+  const resumed = once(notices, 'speak_done', { signal: AbortSignal.timeout(3000) })
+  await fixture.resumeWarmup()
+  assert.equal((await resumed)[0].ok, true)
+  await coordinator.waitForActiveTurn()
+  assert.equal((await start(paid('103'))).ok, true)
+  assert.equal(coordinator.operatorStatus.cooldownMs, 0)
+  assert.equal(coordinator.pendingCount, 0)
+  assert.deepEqual(context.getMemorySnapshot().pairs.map(p => p.eventId), ['101', '102', '103'])
+  assert.deepEqual(coordinator.operatorStatus.recentPaid.map(p => p.outcome), ['replied', 'replied', 'replied'])
+  assert.equal(fixture.calls.length, 3)
+  fixture.state.fail = true
+  assert.equal((await start(paid('104'))).ok, false)
+  assert.equal(coordinator.pendingCount, 1)
+  assert.equal(requests, 1)
+})
+
+test('Astra recovery never replays an accepted paid reply after a fallback tail error', async t => {
+  const fixture = await setupAstra(t)
+  fixture.state.warmup = 'interleave'
+  assert.equal(fixture.astra.reload('host'), true)
+  let tail!: ServerResponse
+  const { coordinator, start, notices, submissions } = await setupTurn(t, (req, res) => {
+    req.resume()
+    tail = res
+    res.write('data: {"choices":[{"delta":{"content":"已播完。"},"finish_reason":"stop"}]}\n\n')
+  }, { replyProvider: fixture.astra })
+  fixture.ready.notify = () => coordinator.providerChanged()
+  const ended = once(notices, 'end', { signal: AbortSignal.timeout(2000) })
+  const first = start(makeEvent({ tags: ['sc'] }))
+  await ended
+  tail.end('data: {"status":401,"error":{"code":401}}\n\ndata: [DONE]\n\n')
+  assert.equal((await first).ok, false)
+  await fixture.resumeWarmup()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(fixture.astra.state, 'ready')
+  assert.equal(coordinator.pendingCount, 0)
+  assert.equal(fixture.calls.length, 0)
+  assert.equal(submissions.length, 1)
+})
 
 test('Astra reports cold start and reload outcomes without any chat and rejects busy or quota reloads', async t => {
   const { astra, home, state, changes, start } = await setupAstra(t)

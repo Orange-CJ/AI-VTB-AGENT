@@ -233,7 +233,10 @@ const pluginHost = replay !== null && pluginsConfig === undefined ? null : await
 
 if (pluginHost) tts.onGpuBusy = busy => pluginHost.pauseVision(busy)
 const astra = astraConfig && pluginHost ? new Astra(astraConfig, (pair, signal) => pluginHost.gameFrames(pair, signal),
-  name => metrics.count(name), () => coordinator.publishOperatorStatus()) : undefined
+  name => metrics.count(name), state => {
+    if (state === 'ready' || state === 'fallback' || state === 'quota') coordinator.providerChanged()
+    else coordinator.publishOperatorStatus()
+  }) : undefined
 
 const coordinator: TurnCoordinator = new TurnCoordinator({
   replyProvider: astra,
