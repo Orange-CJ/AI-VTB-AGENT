@@ -42,6 +42,8 @@ Windows 下省略 `python` 时使用项目根目录的 `.venv/Scripts/python.exe
 
 ### 模型导入
 
+开发模式（内核 `--dev` 配合 Vite）优先使用 `web/public/models/<id>`，整个模型目录不存在时才回退到 `web/dist/models/<id>`。同名目录的贴图和表情映射不会跨目录混用。正式模式只读 `web/dist`，导入后需重新构建。
+
 只验证语音可以跳过角色部署。需要舞台时准备一份角色目录，根目录应有且仅有一个 `.model3.json`。部署脚本将模型复制到 `web/public`，移除副本里的 Idle 动作组，并将 `modelUrl` 合并到本机配置。可用 `--license <路径>` 一并复制 Core 许可文件。
 
 ```powershell
@@ -82,7 +84,7 @@ powershell -NoProfile -File tools/build-loopback.ps1
 
 首次安装见[下载权重和提取音色](QUICKSTART.zh-CN.md#准备语音权重和参考音色)。替换已有配置时，请分别核对以下文件。
 
-- `ttsModel` 和 `ttsSha256` 必须对应同一版权重。省略两项时使用示例中的公开 F16 权重和哈希。旧版 `Cosy3-F16-F32HiFT.gguf` 的哈希不同，请先核对来源。哈希支持 64 位十六进制的大小写和首尾空白。
+- `ttsModel` 和 `ttsSha256` 必须对应同一版权重。省略两项时使用示例中的公开 F16 权重和哈希。旧版 `Cosy3-F16-F32HiFT.gguf` 的哈希不同，请先核对来源。`ttsSha256` 去掉首尾空白后必须是 64 个十六进制字符，大小写均可，不能留空。
 - `cosyPrompt` 指向兼容的 CosyVoice3 `prompt_speech` GGUF。示例路径为 `assets/tts/cosy/reference.gguf`。更换前先备份原音色，使用新录音时请确认已取得语音合成授权。
 
 更换后先做[预检与试听](QUICKSTART.zh-CN.md#预检与试听)，无需导入角色。确认语音正常后，再按下方步骤检查舞台。
@@ -90,6 +92,8 @@ powershell -NoProfile -File tools/build-loopback.ps1
 ## 配置与启动
 
 主配置、BliveChat 桥接配置和 `.env` 请保存为 UTF-8，带或不带 BOM 均可。
+
+省略 `--config` 时，内核和桌面端先读 `config.local.json`，文件不存在才使用内置默认值。显式指定的路径必须存在，包括 `--config config.local.json`。
 
 显存紧张时先关闭占用显存的其他程序，检查模型能否加载。低功耗卡先用默认值跑一段长句，每次只改 `config.local.json` 中的一项并重启复测。
 - `adaptive` 模式下若开头断音，可将 `cosyFirstBufferSeconds` 从 `0.5` 试调到 `0.8`，上限为 `cosyBufferSeconds`。首声可能变慢，增加缓冲无法解决显存不足。
@@ -337,6 +341,8 @@ Windows 下每代插件由一个独立的 Python 进程监督，使用内核的 
 | `node tools/accept.mjs tts --text "测试台词"` | 默认播放。可加 `--config <配置路径>`。加 `--out <新文件>` 只写 48 kHz 单声道 f32le 裸 PCM，不启动声卡，不覆盖已有文件 |
 
 ### 隔离首声和长稳验收
+
+候选复制和运行清单共用[文件清单](../server/runtimeFiles.mjs)，包含三个内置插件的入口、依赖脚本和初始词库，以及 `tools/speak.ts`。旧清单缺少这些必需项，升级时请在新候选目录重新生成并核验，保留旧程序和旧清单用于回退。
 
 以下命令需要本机准备好的独立测试配置、语音资产及音频路由。请先确认端口、录制路径和输出设备不会占用直播实例。
 
