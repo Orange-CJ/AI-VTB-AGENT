@@ -67,15 +67,39 @@ function planTask(plan: string) {
   const key = summaryMatchKey(planKey(plan))
   const note = key.match(/\(([^()]*)\)$/u)
   const main = note ? key.slice(0, note.index) : key
-  const count = main.match(quantity)?.[0]
+  const amount = main.match(quantity)
+  const count = amount?.[0]
   const task = count && main.endsWith(count) ? main.slice(0, -count.length) : main
   const word = task.match(/[a-zA-Z][a-zA-Z0-9_]*$/u)?.[0]
   const target = word ?? Array.from(task).slice(-2).join('')
-  return { note: note?.[1], count, word, target, context: task.slice(0, -target.length) }
+  const context = task.slice(0, -target.length)
+  // The verb may be in the target (送书), in the prefix (寄包裹), or absent (两瓶蜂蜜).
+  const recipient = context.slice(0, amount?.index).match(/给([^给]+?)(?:[寄送还借买交带造做写发].*)?$/u)?.[1]
+  return { note: note?.[1], count, word, target, context, recipient }
 }
 
-function identifies(tasks: ReturnType<typeof planTask>[], index: number, quote: string) {
-  const { note, count, word, target, context } = tasks[index]
+function namesRecipient(raw: string, evidence: string, recipient: string, target: string) {
+  // Check both boundaries in the source, so quoting 小明收到 from 张小明收到 cannot change the recipient.
+  const source = summaryMatchKey(raw)
+  const start = source.indexOf(evidence)
+  const offset = evidence.indexOf(recipient)
+  if (start < 0 || offset < 0) return false
+  const before = source.slice(0, start + offset)
+  const after = source.slice(start + offset + recipient.length)
+  const item = target.replace(/^[寄送还借买交]/u, '')
+  const theirItem = after.startsWith('的') && after.slice(1).replace(quantity, '').startsWith(item)
+  if (before.endsWith('给')) {
+    // A designated recipient and the person reporting receipt may differ.
+    if (/(?:收到|签收)[^,]*给$/u.test(before) || /,.*(?:收到|签收)/u.test(after)) return false
+    return !after || theirItem || after.startsWith(target) || after.match(quantity)?.index === 0 ||
+      /^[寄送还借买交带造做写发了啦,]/u.test(after)
+  }
+  return /(?:^|[,:“「]|今天|昨天|刚才|被|周[一二三四五六日天])$/u.test(before) &&
+    (theirItem || /^(?:今天|昨天|终于|确认|已经|刚刚|已|刚){0,3}(?:收到|签收)/u.test(after))
+}
+
+function identifies(tasks: ReturnType<typeof planTask>[], index: number, quote: string, raw: string) {
+  const { note, count, word, target, context, recipient } = tasks[index]
   const evidence = summaryMatchKey(quote)
   const quotedCount = evidence.match(quantity)?.[0]
   if (!target || (count && quotedCount && quotedCount !== count)) return false
@@ -88,8 +112,7 @@ function identifies(tasks: ReturnType<typeof planTask>[], index: number, quote: 
     if (!item || !/[寄送还借买交]/u.test(verb) || !related(context, evidence) ||
         !evidence.replace(/已经|终于|刚刚|已|刚/gu, '').includes(item + verb)) return false
   }
-  const recipient = context.match(/给(.)$/u)?.[1]
-  if (recipient && !evidence.includes(recipient)) return false
+  if (recipient && !namesRecipient(raw, evidence, recipient, target)) return false
   if (Array.from(context).length >= 6 && !related(context, evidence)) return false
   return tasks.every((peer, i) => {
     if (i === index || peer.target.toLowerCase() !== target.toLowerCase()) return true
@@ -101,7 +124,7 @@ function identifies(tasks: ReturnType<typeof planTask>[], index: number, quote: 
 
 const resolved = /完成|办妥|搞定|还清|两清|收到|签收|交付|交给.{0,8}了|[好完到清妥出掉齐][了啦喽]|[已刚].{0,8}[好完到清妥出掉齐]/u
 const superseded = /取消|作废|改成|改为|不用再|不必再/u
-const uncertain = /没|未|仍欠|还欠|还得|还要|如果|假如|要是|等到|打算|准备|将要|[吗？?]/u
+const uncertain = /没|未|无法|无力|难以|并非|不(?:能|会|曾|算|是|确定)|可能|差一?(?:点|步|口气)|差不多|还差|只差|几乎|险些|快要|(?<!很)快完成|即将|仍欠|还欠|还得|还要|如果|假如|要是|等到|打算|准备|将要|[吗？?]/u
 const deniedChange = /(?:别|不(?:要|会|能|是|想|用|必)|禁止)(?:再|说|去)?(?:取消|作废|改成|改为|不用再|不必再)/u
 const reminder = /还在等|仍在等|继续|还得补|还是.+[？?]|要不要/u
 type PlanSource = Pick<ChatPair, 'ask' | 'said' | 'delivery'>
@@ -134,7 +157,7 @@ function updatePlans(plans: string[], close: unknown, add: unknown, short: strin
     if (!/^[1-9]\d*$/u.test(key) || n > plans.length) throw new SummaryFormatError()
     const supported = batch.some(({ ask }) => ask.split(/[。！!；;\n]/u).some(raw => {
       const evidence = closureEvidence(raw, quote)
-      return evidence && identifies(tasks, n - 1, evidence)
+      return evidence && identifies(tasks, n - 1, evidence, raw)
     }))
     if (supported) closed.add(n)
   }

@@ -96,6 +96,37 @@ test('receipt for a different item or recipient and ambiguous cancellation canno
   assert.equal(parseSummary(update.apply(JSON.stringify(delta)))?.plans, plans.split('\n').slice(0, 2).join('\n'))
 })
 
+test('a single promise still needs the named recipient and a definite result in the original ask', () => {
+  for (const compact of [false, true]) {
+    const check = (plan: string, ask: string, closed: boolean, quote = ask) => {
+      const old = formatSummary({ facts: '', plans: plan, recent: '' })
+      const update = summaryUpdate(old, compact, [{ ask, said: '' }])
+      const delta = { removeFacts: [], addFacts: [], facts: [], closePlans: { 1: quote }, addPlans: {}, recent: '' }
+      assert.equal(parseSummary(update.apply(JSON.stringify(delta)))?.plans, closed ? '' : plan, ask)
+    }
+    check('周日给甲寄包裹', '乙收到包裹了', false)
+    check('周日给甲寄包裹', '甲收到包裹了', true)
+    check('给小明寄包裹', '小红收到包裹了', false)
+    check('给小明寄包裹', '小明哥收到包裹了', false)
+    check('给小明寄包裹', '张小明收到包裹了', false, '小明收到包裹了')
+    check('给小明寄包裹', '乙收到了给小明的包裹', false)
+    check('给小明寄包裹', '给小明的朋友寄包裹已完成', false)
+    check('给小明寄包裹', '小红收到包裹了', false, '收到包裹了')
+    check('给小明寄包裹', '小明已签收包裹', true)
+    check('给小明寄包裹', '给小明寄包裹的计划取消了', true)
+    check('给小明寄包裹', '给小红寄包裹的计划取消了', false)
+    check('给甲送书', '我无法完成给甲送书', false)
+    check('给甲送书', '我无法完成给甲送书', false, '完成给甲送书')
+    check('给甲送书', '给甲送书差一点就完成了', false)
+    for (const cue of ['未', '不可能', '几乎', '差点', '无\u200b法']) {
+      check('给甲送书', cue + '完成给甲送书', false, '完成给甲送书')
+    }
+    check('给甲送书', '给甲送书已完成', true)
+    check('给甲送书', '给甲的书已经送出了', true)
+    check('给甲送书', '还没送，不用再给甲送书了', true)
+  }
+})
+
 test('summary refresh excludes old speculation and rejects reintroduced backstage or instruction text', () => {
   const old = formatSummary({ facts: '后台道具代号保密\n剧院正式开张', plans: '给甲寄书', recent: '月港只是假设。戏班已到。' })
   for (const compact of [false, true]) {
