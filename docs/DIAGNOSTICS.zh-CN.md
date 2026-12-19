@@ -6,7 +6,7 @@
 | --- | --- |
 | 原生构建提示路径含非法字符，缺件列表不完整 | 在 Windows PowerShell 5.1 下核对 `PATH`、`INCLUDE`、`LIB` 中多余的引号、空引号项和异常路径，再重新运行构建检查。 |
 | `doctor` 提示音频探测失败，同时出现 `Python was not found` 或启动器退出码 `9009` | 用 `Get-Command python.exe -All` 检查是否只有应用执行别名。用 `.venv/Scripts/python.exe -V` 核对项目解释器，再检查 `config.local.json` 里的 `python`。 |
-| 前端构建提示 `live2dcubismcore.min.js` 不能打包 | Cubism Core 作为单独的运行时脚本加载。自备 Core 和角色，按[模型导入](USAGE.zh-CN.md#模型导入)部署后再构建前端。 |
+| 舞台提示 Live2D 组件未安装 | 在控制台「皮套」检查两项安装状态，按[模型导入](USAGE.zh-CN.md#模型导入)安装后重启并刷新 OBS 浏览器源。下载失败请检查 jsDelivr 连接，Core 导入需使用官方 Web SDK 原始 ZIP。 |
 
 ## 如何读诊断页
 

@@ -165,4 +165,4 @@ npm run test:quick
 npm run build
 ```
 
-三条命令依次检查类型、运行快速测试和构建前端。构建成功后应生成 `web/dist/index.html`。未导入角色时，构建可能提示 `live2dcubismcore.min.js` 未参与打包。只验证源码可以先跳过，打开舞台前再准备 Cubism Core。
+三条命令依次检查类型、运行快速测试和构建前端。构建成功后应生成 `web/dist/index.html`。Live2D 组件独立于构建。仅显示角色时才需要在控制台「皮套」内[安装组件并导入模型](USAGE.zh-CN.md#模型导入)。

@@ -35,13 +35,19 @@
 1. 若没有 `data/config.local.json`，从同目录的 `config.example.json` 复制一份再编辑。已有配置请勿覆盖。未指定 `--config` 时允许首次启动缺少此文件。显式指定的配置缺失会报错。命令行建议用绝对路径，配置中的相对文件路径以 `resources/app` 为基准。
 2. 在本地 `data/.env` 配置模型接口所需的密钥。默认使用 `DEEPSEEK_API_KEY`。先核对服务地址，再填写对应凭据。将 `room` 留空可关闭直连弹幕。数据不会随安装包附送。
 3. 需要声音时，将语音权重和参考音色放入 `data/assets/tts/cosy/`，核对示例中的 `ttsModel`、`ttsSha256` 和 `cosyPrompt`。更换权重后填写对应的 64 位十六进制 SHA-256。直播前选好 `device`，留为 null 会使用系统默认输出设备。
-4. 需要角色时，准备有权使用的 Cubism Core 和模型。从程序目录的 PowerShell 执行下方命令，路径换成自己的。请仅导入可信的 Core，它包含可执行脚本。
+4. 不显示角色可跳过 Live2D。字幕、弹幕、自动回复和语音各自按需配置。
+
+## 可选的 Live2D 舞台
+
+1. 在控制台打开「皮套 → Live2D 组件」。阅读并确认授权协议，点击「安装 Framework 和适配器」。程序会从 jsDelivr 下载固定版本的 pixi-live2d-display 0.5.0-beta，校验 SHA-256 后在本机安装其中的适配器与 Cubism Web Framework。失败可重试。
+2. 从 [Live2D 官网](https://www.live2d.com/zh-CHS/sdk/download/web/)自行阅读条款并下载 **Cubism SDK for Web**。拖入原始 ZIP 或点击选取，确认来源后只提取 `Core/live2dcubismcore.min.js`。ZIP 上限 128 MiB，Core 上限 8 MiB。舞台会执行这个脚本，格式和 CRC 检查无法验证来源，请勿使用别人转发的压缩包。
+3. 两项都保存在 `data/dependencies/live2d/`。安装后无需联网加载它们。要更换 Core，请在同一位置展开更换选项。退出程序，准备有权使用的角色目录（根目录含一个 `.model3.json`），从程序目录的 PowerShell 执行下方命令。
 
 ```powershell
-.\Import-Model.cmd --core "D:\SDK\Core\live2dcubismcore.min.js" --model-dir "D:\Characters\Example"
+.\Import-Model.cmd --model-dir "D:\Characters\Example"
 ```
 
-导入工具会写入 `data/web/public` 并合并 `data/config.local.json` 的 `modelUrl`，无需重建前端。退出后重新启动即可。启动时可指定独立端口和状态目录，例如 `.\CueTori.exe --port 19888 --runtime-dir "D:\CueTori State"`。默认状态、桌面配置和内核日志在 `data/runtime`，其中 `desktop-kernel.log` 可用于排查缺少的组件。
+导入工具会写入 `data/web/public` 并合并 `data/config.local.json` 的 `modelUrl`，无需重建前端。重新启动 CueTori，并刷新已打开的 OBS 浏览器源。普通模型导入不会运行 ZIP 中的脚本来检查参数。需要离线提取参数或按参数自动匹配扩展表情时，可在命令中追加 `--core` 并指定从官方 SDK 解出的可信脚本路径，这会在 Node 里执行该脚本并替换 Core。启动时可指定独立端口和状态目录，例如 `.\CueTori.exe --port 19888 --runtime-dir "D:\CueTori State"`。默认状态、桌面配置和内核日志在 `data/runtime`，其中 `desktop-kernel.log` 可用于排查缺少的组件。
 
 ## 升级与隐私
 

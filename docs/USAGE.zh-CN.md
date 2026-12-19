@@ -42,14 +42,22 @@ Windows 下省略 `python` 时使用项目根目录的 `.venv/Scripts/python.exe
 
 ### 模型导入
 
-开发模式（内核 `--dev` 配合 Vite）优先使用 `web/public/models/<id>`，整个模型目录不存在时才回退到 `web/dist/models/<id>`。同名目录的贴图和表情映射不会跨目录混用。正式模式只读 `web/dist`，导入后需重新构建。
+开发模式（内核 `--dev` 配合 Vite）优先使用 `web/public/models/<id>`，整个模型目录不存在时才回退到 `web/dist/models/<id>`。同名目录的贴图和表情映射不会跨目录混用。源码正式模式从 `web/dist` 读取角色模型，导入角色后需重新构建。运行时组件独立安装，无需重新构建。
 
-只验证语音可以跳过角色部署。需要舞台时准备一份角色目录，根目录应有且仅有一个 `.model3.json`。部署脚本将模型复制到 `web/public`，移除副本里的 Idle 动作组，并将 `modelUrl` 合并到本机配置。可用 `--license <路径>` 一并复制 Core 许可文件。
+不使用角色可以跳过 Live2D，其他功能独立运行。先按常规方式构建前端并启动程序，在控制台「皮套 → Live2D 组件」完成以下操作。
+
+1. 阅读并确认授权协议，点击「安装 Framework 和适配器」。内核通过 jsDelivr 下载 pixi-live2d-display 0.5.0-beta 内含 Framework 的 Cubism 4 构建，核对固定 SHA-256 后安装。
+2. 从 [Live2D 官网](https://www.live2d.com/zh-CHS/sdk/download/web/)阅读条款并下载 Cubism SDK for Web。拖入原始 ZIP 或点击选择，确认来源后程序仅提取 Core。ZIP 上限 128 MiB，Core 上限 8 MiB。脚本会在舞台页面执行，浏览器版舞台与操作员控制台可能共用同一页面。文件结构、API 特征和 CRC 检查无法证明来源。勿导入第三方 ZIP。
+3. 组件写入项目的 `dependencies/live2d/`，不进入源码包。重启程序并刷新已打开的 OBS 浏览器源。便携版请参照[便携版说明](PORTABLE.zh-CN.md#可选的-live2d-舞台)。
+
+另行准备一份有权使用的角色目录，根目录应有且仅有一个 `.model3.json`。部署脚本将模型复制到 `web/public`，移除副本里的 Idle 动作组，并将 `modelUrl` 合并到本机配置。可用 `--license <路径>` 一并复制 Core 许可文件。
 
 ```powershell
-node tools/prepare-assets.mjs --core "D:/SDK/Core/live2dcubismcore.min.js" --model-dir "D:/Characters/Example"
+node tools/prepare-assets.mjs --model-dir "D:/Characters/Example"
 npm run build
 ```
+
+单独使用 `--model-dir` 时仅验证文件和引用，不执行 Core，也不生成参数类型。需要离线校验 moc3、读取参数或按参数自动匹配扩展表情时，追加 `--core "D:/SDK/Core/live2dcubismcore.min.js"`。该选项或旧版 `--ref` 会在导入模型时在 Node 中执行指定的脚本，请只使用可信文件。旧版 `web/public/live2dcubismcore.min.js` 仍可用，控制台安装的 Core 优先。
 
 同一项目一次只能运行一个导入任务。工具在 `.prepare-assets-lock/` 准备候选副本，需为模型和回滚文件预留空间。建议在开播前导入。若提示“导入期间模型目录已变化”，先核对已保存的本地文件，等编辑器写入完成后重试。若异常退出后仍提示占用，先确认没有导入进程，再检查该目录的 `old/` 和 `old-*` 备份，核对模型、清单和 `config.local.json` 的指向。恢复一致后将残留目录移出项目再重试，勿直接删除备份。
 

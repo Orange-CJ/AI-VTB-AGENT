@@ -72,7 +72,7 @@ AMD 和 Intel 显卡暂未适配 GPU 语音推理。其他 NVIDIA 显卡可查�
 | 我想…… | 从这里开始 |
 | --- | --- |
 | 先听听角色的声音 | [从零到第一次开口](docs/QUICKSTART.zh-CN.md)，无需直播间、API 密钥、Live2D 模型或 OBS。 |
-| 把角色放到桌面上 | [准备 Electron](docs/USAGE.zh-CN.md#环境准备)，[导入角色和 Cubism Core](docs/USAGE.zh-CN.md#模型导入)，再用 `启动桌面.cmd` 启动。 |
+| 把角色放到桌面上 | [准备 Electron](docs/USAGE.zh-CN.md#环境准备)，用 `启动桌面.cmd` 启动，在控制台「皮套」[安装可选 Live2D 组件并导入角色](docs/USAGE.zh-CN.md#模型导入)。 |
 | 让角色回复弹幕 | [配置房间和模型服务](docs/USAGE.zh-CN.md#配置与启动)，熟悉[队列、打断与暖场](docs/USAGE.zh-CN.md#舞台与控制台特性)。 |
 | 把角色放进 OBS | 默认浏览器源为 `http://127.0.0.1:8787/?mode=obs`，详见[运行模式](docs/USAGE.zh-CN.md#常用运行模式)。 |
 | 只验证源码 | [安装依赖、运行快速测试并构建前端](docs/QUICKSTART.zh-CN.md#只验证源码)。 |
@@ -100,6 +100,6 @@ AMD 和 Intel 显卡暂未适配 GPU 语音推理。其他 NVIDIA 显卡可查�
 
 我希望每个人都能免费使用和改进 CueTori。**我不会收取源码下载费、激活费或使用费。** 你选择的模型服务或委托创作可能另行收费。
 
-项目原创代码采用 [MIT 许可](LICENSE)。仓库不附带角色、声音样本、模型权重或 Cubism Core。请尊重画师、建模师和配音老师的意愿，先确认素材授权涵盖你的用途。如果创作者不希望作品用于 AI 项目，请尊重这个决定。
+项目原创代码采用 [MIT 许可](LICENSE)。仓库不附带角色、声音样本、模型权重、Cubism Core、Framework 或 Live2D 适配器。跳过 Live2D 仍能使用弹幕、语音和字幕。请尊重画师、建模师和配音老师的意愿，先确认素材授权涵盖你的用途。如果创作者不希望作品用于 AI 项目，请尊重这个决定。
 
 [完整声明与权益反馈](docs/CREATOR-RIGHTS.zh-CN.md) · [第三方声明](NOTICE) · [依赖与素材说明](THIRD_PARTY.md)
