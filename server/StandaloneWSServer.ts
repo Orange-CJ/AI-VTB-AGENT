@@ -1,4 +1,5 @@
 import { serveStatic } from './static'
+import { Live2DComponents } from './live2dComponents'
 import { validSummary } from '../contracts/summary'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -360,7 +361,11 @@ export class StandaloneWSServer {
       ].includes(origin)
     )
   }
+  private readonly live2d = new Live2DComponents()
   private async readBody(req: IncomingMessage, maxBytes: number): Promise<string | null> {
+    return (await this.readBytes(req, maxBytes))?.toString('utf8') ?? null
+  }
+  private async readBytes(req: IncomingMessage, maxBytes: number): Promise<Buffer | null> {
     const chunks: Buffer[] = []
     let total = 0
     for await (const chunk of req.iterator({ destroyOnReturn: false })) {
@@ -372,7 +377,7 @@ export class StandaloneWSServer {
       }
       chunks.push(buf)
     }
-    return Buffer.concat(chunks, total).toString('utf8')
+    return Buffer.concat(chunks, total)
   }
   private async route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -423,6 +428,10 @@ export class StandaloneWSServer {
         return
       }
       res.writeHead(this.shuttingDown ? 503 : ingress.submit(source, body)).end()
+      return
+    }
+    if (url.pathname.startsWith('/live2d/')) {
+      await this.live2d.route(req, res, url.pathname, this.authorized(req), limit => this.readBytes(req, limit))
       return
     }
     const admin = url.pathname === '/plugins/admin'

@@ -19,6 +19,7 @@ export default defineConfig({
       '/plugins': 'http://127.0.0.1:8787',
       '/metrics': 'http://127.0.0.1:8787',
       '/models': 'http://127.0.0.1:8787',
+      '/live2d/': 'http://127.0.0.1:8787',
     },
   },
   build: {
@@ -27,7 +28,7 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
-            { name: 'pixi', test: /node_modules[\\/](pixi\.js|@pixi|pixi-live2d-display)[\\/]/, priority: 30 },
+            { name: 'pixi', test: /node_modules[\\/](pixi\.js|@pixi)[\\/]/, priority: 30 },
             { name: 'react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 20 },
             { name: 'icons', test: /node_modules[\\/]lucide-react[\\/]/, priority: 10 },
           ],

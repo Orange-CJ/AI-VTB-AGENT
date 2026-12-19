@@ -31,6 +31,29 @@ async function exchangeSession(origin: string, body: string): Promise<string> {
   return sessionToken
 }
 
+test('Live2D status is public, install requires an operator and rejects missing consent or invalid ZIP', async t => {
+  const server = new StandaloneWSServer({
+    settings: baseSettings, token: 'bootstrap', metrics: new Metrics(), onCommand: async () => {}, voices: [], modelUrl: '',
+  })
+  await server.listen(0)
+  t.after(() => server.close())
+  const origin = 'http://127.0.0.1:' + server.boundPort
+  const session = 'Bearer ' + await exchangeSession(origin, 'bootstrap')
+  const url = origin + '/live2d/'
+  const before = await (await fetch(url + 'status')).json()
+  assert.equal(typeof before.core, 'boolean')
+  assert.equal(typeof before.adapter, 'boolean')
+  for (const part of ['core', 'adapter']) {
+    const type = part === 'core' ? 'application/zip' : 'application/json'
+    const options = { method: 'POST', headers: { 'Content-Type': type }, body: '{}' }
+    assert.equal((await fetch(url + part, options)).status, 403)
+    const headers = { ...options.headers, Authorization: session }
+    assert.equal((await fetch(url + part, { ...options, headers })).status, 400)
+    assert.equal((await fetch(url + part, { ...options, headers: { Authorization: session } })).status, 415)
+  }
+  assert.deepEqual(await (await fetch(url + 'status')).json(), before)
+})
+
 test('diagnostics require operator auth and count only connected self-reported OBS pages', async t => {
   const metrics = new Metrics()
   const server = new StandaloneWSServer({

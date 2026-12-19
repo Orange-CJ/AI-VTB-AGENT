@@ -5,6 +5,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 export function controlExternalUrl(url, origin, blivechatOrigin) {
   if (url === blivechatOrigin || url === `${blivechatOrigin}/`) return `${blivechatOrigin}/`
   if (url === `${origin}/subtitle?preview=1`) return url
+  if (url === 'https://www.live2d.com/zh-CHS/sdk/download/web/' ||
+      url === 'https://www.live2d.com/eula/live2d-open-software-license-agreement_cn.html') return url
   return null
 }
 
@@ -165,7 +167,7 @@ export function createOperatorHeaderFilter({ controlWebContentsId, port, getSess
     if (!url) return callback({})
     const allowedPath =
       (url.protocol === 'ws:' && url.origin === wsOrigin && url.pathname === '/ws') ||
-      (url.protocol === 'http:' && url.origin === origin && ['/demo', '/metrics', '/plugins', '/plugins/admin'].includes(url.pathname))
+      (url.protocol === 'http:' && url.origin === origin && ['/demo', '/metrics', '/plugins', '/plugins/admin', '/live2d/adapter', '/live2d/core'].includes(url.pathname))
     if (!allowedPath) return callback({})
     const token = getSessionToken()
     if (token === null) return callback({})

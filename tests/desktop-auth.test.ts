@@ -10,10 +10,15 @@ import { baseSettings } from './fixtures'
 
 const service = 'local-live2d-vtuber'
 
-test('D01 control opens only the local subtitle preview and BliveChat home', () => {
+test('D01 control opens only the local subtitle preview, BliveChat home and official Live2D links', () => {
   const origin = 'http://127.0.0.1:8787'
   const chat = 'http://127.0.0.1:12450'
   const preview = origin + '/subtitle?preview=1'
+  for (const link of ['https://www.live2d.com/zh-CHS/sdk/download/web/',
+    'https://www.live2d.com/eula/live2d-open-software-license-agreement_cn.html']) {
+    assert.equal(controlExternalUrl(link, origin, chat), link)
+    assert.equal(controlExternalUrl(link + '?other', origin, chat), null)
+  }
   assert.equal(controlExternalUrl(preview, origin, chat), preview)
   assert.equal(controlExternalUrl(chat, origin, chat), chat + '/')
   assert.equal(controlExternalUrl(chat + '/', origin, chat), chat + '/')
@@ -165,6 +170,10 @@ test('operator header injection is limited to the control webContents and exact 
     [24, `http://127.0.0.1:${port}/metrics?diagnostics=1`],
     [24, `http://127.0.0.1:${port}/plugins`],
     [24, `http://127.0.0.1:${port}/plugins/admin`],
+    [24, `http://127.0.0.1:${port}/live2d/core`],
+    [24, `http://127.0.0.1:${port}/live2d/adapter`],
+    [control, `http://127.0.0.1:${port}/live2d/core.js`],
+    [control, `http://127.0.0.1:${port}/live2d/status`],
     [control, `http://127.0.0.1:${port}/plugins/other`],
     [control, `http://127.0.0.1:${port}/plugins-other`],
     [control, `http://127.0.0.1:${port}/metrics-other`],
@@ -188,6 +197,8 @@ test('operator header injection is limited to the control webContents and exact 
     `http://127.0.0.1:${port}/metrics?diagnostics=1`,
     `http://127.0.0.1:${port}/plugins`,
     `http://127.0.0.1:${port}/plugins/admin`,
+    `http://127.0.0.1:${port}/live2d/core`,
+    `http://127.0.0.1:${port}/live2d/adapter`,
     `ws://127.0.0.1:${port}/ws?role=operator`,
   ]) {
     filter({ webContentsId: control, url, requestHeaders }, result => {
@@ -195,7 +206,7 @@ test('operator header injection is limited to the control webContents and exact 
       assert.ok(result.requestHeaders!.Authorization === 'Bearer session-fixture')
     })
   }
-  assert.equal(reads, 6)
+  assert.equal(reads, 8)
   assert.deepEqual(requestHeaders, { authorization: 'old', AUTHORIZATION: 'duplicate', Accept: '*/*' })
 })
 

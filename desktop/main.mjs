@@ -338,6 +338,8 @@ app.whenReady().then(async () => {
       `${origin}/demo`,
       `${origin}/plugins`,
       `${origin}/plugins/admin`,
+      `${origin}/live2d/adapter`,
+      `${origin}/live2d/core`,
       `${origin}/metrics*`, // The header filter checks the exact pathname, including requests with a query.
       `${origin.replace(/^http:/, 'ws:')}/ws*`,
     ],
